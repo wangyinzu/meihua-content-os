@@ -8,6 +8,28 @@ from upstream_errors import SupplierUpstreamError
 
 
 class BudgetResumeTests(UpstreamTests):
+    def test_temporary_twenty_five_requires_explicit_flag(self):
+        ResponsesAdapter(self.app)
+        p={'now':self.now,'estimated_cost':1.5}
+        cfg=dict(self.config,dry_run_total_cost=25,daily_cost=25,weekly_cost=25)
+        with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,cfg)
+        with patch.dict('os.environ',{'NINE_IMAGE_PERIOD_BUDGET_25':'1'}):
+            check_budget(self.app,p,cfg)
+            with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,dict(cfg,dry_run_total_cost=25.01))
+    def test_resume_transient_preserves_success(self):
+        from nine_image_ai import resume_call
+        import urllib.error
+        calls=[]
+        def reply(*args):
+            calls.append(1)
+            if len(calls)==1:raise urllib.error.HTTPError('https://example.invalid',429,'limited',{},None)
+            return {'status':'completed','usage':{'input_tokens':1,'output_tokens':1},'output':[{'type':'message','content':[{'type':'output_text','text':'{"ok":true}'}]}]}
+        adapter=ResponsesAdapter(self.app,transport=reply,sleeper=lambda _:None)
+        adapter.config['maximum_attempts']=1
+        with self.assertRaisesRegex(AIUnavailable,'http_429'):resume_call(adapter,'editor','main',{},self.now,'JSON')
+        result=resume_call(adapter,'editor','main',{},self.now,'JSON')
+        self.assertEqual(result,resume_call(adapter,'editor','main',{},self.now,'JSON'))
+        self.assertEqual(len(calls),2)
     def test_review_edits_preserve_original_assets_and_evidence(self):
         from live_ai_dry_run import apply_verified_review_edits
         import copy

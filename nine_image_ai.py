@@ -37,6 +37,23 @@ def combine_reviews(reviews,expected):
             'batches':reviews,'confidence':min(r.get('confidence',0) for r in reviews)}
 
 
+def resume_call(adapter,task,tier,context,now,instruction,images=None,**options):
+    """Reuse success; resume only a verified transient failure, at most three attempts total."""
+    try:return adapter.call(task,tier,context,now,instruction,images,**options)
+    except AIUnavailable as exc:
+        if str(exc)!='prior_call_failed_or_unknown':raise
+    from ai_guardrails import plan,ALIASES
+    opts=dict(getattr(adapter.app,'ai_call_options',{}));opts.update(options)
+    admission=plan(adapter.app,ALIASES.get(task,task),tier,os.environ['AI_PROVIDER'],os.environ['MODEL_'+tier.upper()],instruction,context,images or [],adapter.config,opts)
+    rows=adapter.app.db.execute('SELECT c.state,c.error_code FROM ai_call_admission a JOIN ai_calls c ON c.id=a.call_id WHERE a.cache_key=? ORDER BY c.at DESC',(admission['cache_key'],)).fetchall()
+    if not rows or rows[0]['state']!='failed' or rows[0]['error_code'] not in ('http_429','http_502','http_503','http_504','upstream_error','TimeoutError','URLError'):
+        raise AIUnavailable('prior_call_not_safe_to_retry')
+    if len(rows)>=3:raise AIUnavailable('transient_resume_attempts_exhausted')
+    adapter.sleep(2**len(rows))
+    with adapter.app.db:adapter.app.event('bounded_transient_resume',{'task':task,'prior_attempts':len(rows),'error':rows[0]['error_code'],'successful_results_reused':True})
+    return adapter.call(task,tier,context,now,instruction,images,force_regenerate=True,**options)
+
+
 def execute(root):
     if os.environ.get('NINE_IMAGE_PERIOD_BUDGET_25')!='1':raise ValueError('period_budget_authorization_required')
     root=Path(root);app=PreparationRuntime(root/'live_ai');report={'status':'blocked','real_publishing_enabled':False};now=datetime.now(timezone.utc)
@@ -89,18 +106,18 @@ def execute(root):
         adapter=ResponsesAdapter(app);calls=[];observations=[]
         for batch in batches(candidate['assets']):
             visual_context={'project_id':pid,'facts':candidate['facts'],'assets':batch,'scope':'private draft; visible interpretation only; no company participation'}
-            result,ids=adapter.call('visual_analysis','main',visual_context,now,POLICY+" Analyze these exact images. Return assets: [{asset_id, description, quality_ok:boolean, project_relevant:boolean, coverage_role, near_duplicate_with:[]}]. Distinguish observable appearance from facts. Mark false if low quality/unrelated. Do not infer factual project data.",visuals(app,dict(candidate,assets=batch),5))
+            result,ids=resume_call(adapter,'visual_analysis','main',visual_context,now,POLICY+" Analyze these exact images. Return assets: [{asset_id, description, quality_ok:boolean, project_relevant:boolean, coverage_role, near_duplicate_with:[]}]. Distinguish observable appearance from facts. Mark false if low quality/unrelated. Do not infer factual project data.",visuals(app,dict(candidate,assets=batch),5))
             observations+=check_visual(result,[x['id'] for x in batch]);calls+=ids
         editor_context=dict(data,visual_analysis=observations,visually_available_projects=[pid])
         instruction=preparation_instruction('editor',POLICY+" Choose the provided sufficient candidate. Return selected_project,candidates,rejected,reason,risks,confidence,visual_analysis,platforms. Both platform drafts must contain all template fields; keep attribution/source/fact_ids/rule_version. Each platform must select exactly 9 distinct images from the supplied pool, independently choose order and cover. Do not select near-duplicate views. Default coverage: overall, core spaces, details, supplementary views; explain project-specific adjustment. Generate independent restrained Chinese text with title A X B and five hashtags. These are PHOTOGRAPHS, never call them renderings. Use appearance-only Chinese such as 浅色表面、暖木色、条纹、明暗; do not assert unverified stone/brick/wood species, construction methods, transparency performance or room functions. Explain only what the supplied visual evidence actually supports. Existing template text is reference only. Use evidence, history and memory, not imagined performance.")
-        result,ids=adapter.call('editor','main',editor_context,now,instruction);calls+=ids
+        result,ids=resume_call(adapter,'editor','main',editor_context,now,instruction);calls+=ids
         validate_editor(result,editor_context)
         if any(len(d['asset_ids'])!=9 for d in result['platforms'].values()):raise AIUnavailable('exact_nine_required_for_acceptance')
         selected=set(x for d in result['platforms'].values() for x in d['asset_ids']);reviews=[]
         for batch in batches([a for a in candidate['assets'] if a['id'] in selected]):
             review_context={'evidence':{'facts':candidate['facts'],'account_bible':[r for r in data['account_bible'] if r['version']==app.setting('active_rule')],'history':data['history'],'long_term_memory':data['long_term_memory']},'draft':result,'visible_asset_ids':[a['id'] for a in batch],'all_visual_observations':observations}
             prompt=preparation_instruction('review',POLICY+" Independently audit both full drafts and all verified facts/brand/history. Visually verify image-text correspondence and quality only for visible_asset_ids in this batch; other images are audited in separate mandatory batches. Check global image counts, order, coverage and near-duplicate concerns using provided observations. Return approved:boolean, issues:[], reason, confidence, reviewed_asset_ids exactly matching visible_asset_ids. Unresolved publication permission/integration/human approval/incomplete history go in publication_limits, not preparation issues. Do not claim complete historical deduplication or proven performance. Photographs must never be described as renderings. Fail on any preparation factual/quality/source prohibition issue.")
-            review,ids=adapter.call('review','main',review_context,now,prompt,visuals(app,dict(candidate,assets=batch),5),critical=True);calls+=ids
+            review,ids=resume_call(adapter,'review','main',review_context,now,prompt,visuals(app,dict(candidate,assets=batch),5),critical=True);calls+=ids
             if set(review.get('reviewed_asset_ids',[]))!={x['id'] for x in batch}:raise AIUnavailable('review_batch_coverage_mismatch')
             reviews.append(review)
         result['independent_review']=combine_reviews(reviews,selected)
