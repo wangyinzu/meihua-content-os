@@ -36,10 +36,11 @@ def restore(root,seed):
     return 'durable_branch'
 
 
-def hydrate(app):
+def hydrate(app, asset_ids=None):
     """Re-download only missing public bytes with original hash. Otherwise block."""
     client=PublicClient()
     for a in app.rows('assets'):
+        if asset_ids is not None and a['id'] not in asset_ids:continue
         d=a['data'];path=(app.root/d['path']).resolve()
         if canonical(d.get('source_page','')) in (app.setting('source_restrictions') or {}):continue
         if not path.is_relative_to((app.root/'media').resolve()):raise ValueError('asset_path_escape')

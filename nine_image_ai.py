@@ -59,8 +59,6 @@ def execute(root):
     root=Path(root);app=PreparationRuntime(root/'live_ai');report={'status':'blocked','real_publishing_enabled':False};now=datetime.now(timezone.utc)
     try:
         schema(app);migrate(app)
-        from cloud_v1 import hydrate
-        hydrate(app)
         cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'));prior=dict(cfg)
         cfg.update(daily_cost=25,weekly_cost=25,dry_run_total_cost=25)
         (app.root/'ai_config.json').write_text(dump(cfg),encoding='utf-8')
@@ -68,6 +66,9 @@ def execute(root):
         notes=json.loads(Path('nine_image_visual_notes.json').read_text(encoding='utf-8'))
         pid=next(p['id'] for p in app.rows('projects') if canonical(p['data'].get('source',''))==notes['project_source'])
         project=next(p['data'] for p in app.rows('projects') if p['id']==pid)
+        from cloud_v1 import hydrate
+        restore_ids={a['id'] for a in app.rows('assets') if a['project_id']==pid and not a['data'].get('editorial_exclusion') and not any(a['data']['sha256'].startswith(n['sha256_prefix']) for n in notes['exclusions'])}
+        hydrate(app,restore_ids)
         client=PublicClient();_,_,page_bytes=client.get(project['source']);page=Page(project['source'],page_bytes.decode('utf-8','replace'));text=' '.join(page.text)
         if page.label.lower()!='villa ha' or 'Pictures © Eugeni Pons' not in text:raise ValueError('source_fact_evidence_changed')
         facts=[('name','项目名称：Villa HA。','villa ha'),('medium','媒介：实景摄影。','Pictures © Eugeni Pons'),('photographer','摄影：Eugeni Pons。','Pictures © Eugeni Pons')]

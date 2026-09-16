@@ -86,7 +86,10 @@ class BoundedVisualTests(unittest.TestCase):
             class Client:
                 def get(self,*args):return args[0],'image/jpeg',raw
             before=copy.deepcopy(row)
-            with patch('cloud_v1.PublicClient',Client):hydrate(App())
+            with patch('cloud_v1.PublicClient',Client):
+                hydrate(App(),set())
+                self.assertFalse((Path(td)/'media/a.jpg').exists())
+                hydrate(App(),{'asset'})
             self.assertEqual((Path(td)/'media/a.jpg').read_bytes(),raw)
             self.assertEqual(row,before)
     def test_batches_fit_existing_six_image_guard(self):
