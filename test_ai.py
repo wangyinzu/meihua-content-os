@@ -95,6 +95,7 @@ class AITests(unittest.TestCase):
                 self.assertEqual(req.full_url,'https://example.invalid/v1/responses')
                 data=json.loads(req.data)
                 self.assertFalse(data['store']);self.assertEqual(data['model'],'test-main')
+                self.assertEqual(data['input'][0]['content'][0]['text'],'Return one JSON object.\n{}')
                 self.assertEqual(data['input'][0]['content'][1]['type'],'input_image')
                 self.assertEqual(timeout,45)
                 return Reply()

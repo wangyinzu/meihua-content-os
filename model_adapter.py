@@ -73,7 +73,7 @@ class ResponsesAdapter:
             raise AIUnavailable('invalid_https_base_url')
         key=os.environ.get('AI_API_KEY','')
         if not key: raise AIUnavailable('pending_ai_credentials')
-        blocks=[{'type':'input_text','text':dump(context)}]+images
+        blocks=[{'type':'input_text','text':'Return one JSON object.\n'+dump(context)}]+images
         payload={'model':model,'store':False,'instructions':instruction,
                  'input':[{'role':'user','content':blocks}],
                  'text':{'format':{'type':'json_object'}},

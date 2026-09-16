@@ -74,11 +74,19 @@ def execute(root):
     app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':'MH-VILLA-DR'}
     try:
         schema(app)
-        if app.db.execute('SELECT 1 FROM ai_calls').fetchone():raise ValueError('dry_run_already_attempted_manual_review_required')
+        authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1'
+        if app.db.execute('SELECT 1 FROM ai_calls').fetchone() and not authorized_retry:raise ValueError('dry_run_already_attempted_manual_review_required')
+        if authorized_retry:
+            if app.setting('json_input_fix_attempted'):raise ValueError('json_input_fix_already_attempted')
+            from cloud_v1 import hydrate
+            hydrate(app)  # Restore only original hash-verified public image bytes.
+            with app.db:app.db.execute('INSERT INTO settings VALUES(?,?)',('json_input_fix_attempted','true'))
+            app.ai_call_options['force_regenerate']=True
+
         report={'provider_label':'万闪X20','provider':os.environ['AI_PROVIDER'],'base_url':os.environ['AI_BASE_URL'],
                 'model_config':{x:os.environ.get('MODEL_'+x.upper()) for x in ('fast','main','reasoning')},
                 'real_publishing_enabled':False,'supplier_cap_usd':5,'cost_status':'unknown_until_supplier_billing_verified'}
-        daily=run(app,now);report['daily']=daily
+        daily=run(app,now,retry=authorized_retry);report['daily']=daily
         if daily['state']!='completed':return report
         decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(daily['decision_id'],)).fetchone()
         result=json.loads(decision[0]);report['decision']=result
@@ -103,7 +111,7 @@ def execute(root):
         app.close()
         # Failed and unknown attempts persist too; rerunning cannot erase spend.
         GitHubBranchStore().save(export_state(root))
-        print(json.dumps(report,ensure_ascii=False))
+        print(json.dumps(report,ensure_ascii=False,indent=2))
 
 
 if __name__=='__main__':execute(Path('runtime'))
