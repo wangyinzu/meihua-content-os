@@ -1,1 +1,2 @@
 Pillow>=10,<14
+sseclient-py==1.8.0

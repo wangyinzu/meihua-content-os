@@ -74,13 +74,15 @@ def execute(root):
     app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':'MH-VILLA-DR'}
     try:
         schema(app)
-        authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1'
+        sse_retry=os.environ.get('LIVE_AI_RETRY_SSE_FIX')=='1'
+        authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1' or sse_retry
+        retry_marker='sse_input_fix_attempted' if sse_retry else 'json_input_fix_attempted'
         if app.db.execute('SELECT 1 FROM ai_calls').fetchone() and not authorized_retry:raise ValueError('dry_run_already_attempted_manual_review_required')
         if authorized_retry:
-            if app.setting('json_input_fix_attempted'):raise ValueError('json_input_fix_already_attempted')
+            if app.setting(retry_marker):raise ValueError('json_input_fix_already_attempted')
             from cloud_v1 import hydrate
             hydrate(app)  # Restore only original hash-verified public image bytes.
-            with app.db:app.db.execute('INSERT INTO settings VALUES(?,?)',('json_input_fix_attempted','true'))
+            with app.db:app.db.execute('INSERT INTO settings VALUES(?,?)',(retry_marker,'true'))
             app.ai_call_options['force_regenerate']=True
 
         report={'provider_label':'万闪X20','provider':os.environ['AI_PROVIDER'],'base_url':os.environ['AI_BASE_URL'],

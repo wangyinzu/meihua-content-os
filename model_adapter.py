@@ -84,9 +84,11 @@ class ResponsesAdapter:
                                    headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
         opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
         with opener.open(req,timeout=self.config['timeout_seconds']) as response:
+            content_type=response.headers.get("Content-Type", "")
             raw=response.read(2_000_001)
         if len(raw)>2_000_000:raise AIUnavailable('response_too_large')
-        return json.loads(raw)
+        from responses_decoder import decode_response
+        return decode_response(raw,content_type)
 
     def call(self, task, tier, context, now, instruction, images=None, critical=False, **options):
         images=images or []

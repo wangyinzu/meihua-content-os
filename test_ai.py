@@ -87,6 +87,7 @@ class AITests(unittest.TestCase):
         self.assertFalse(decision_valid(self.app,'MH-MOCK-01','douyin'))
     def test_real_transport_request_shape(self):
         class Reply:
+            headers={"Content-Type":"application/json"}
             def __enter__(self):return self
             def __exit__(self,*a):pass
             def read(self,n):return json.dumps(response({'ok':True})).encode()
