@@ -16,7 +16,7 @@ from typing import Protocol
 
 BRANCH='content-os-data'
 MAX_BYTES=12*1024**2
-ENV_ROOTS={'production':'.','mock':'ai_test','public_mock':'public_test'}
+ENV_ROOTS={'production':'.','mock':'ai_test','public_mock':'public_test','live_ai':'live_ai'}
 CONFIG_FILES=('config.json','ai_config.json')
 
 
@@ -100,7 +100,7 @@ def export_state(root):
             if db.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('invalid_database')
             row=db.execute('SELECT value FROM settings WHERE key="environment"').fetchone()
             env=json.loads(row[0]) if row else 'production'
-            if env!=('production' if namespace=='production' else 'mock'):raise ValueError('environment_mismatch')
+            if env!=('production' if namespace in ('production','live_ai') else 'mock'):raise ValueError('environment_mismatch')
             tables=[]
             for r in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"):
                 if not re.fullmatch('[a-z_]+',r['name']):raise ValueError('invalid_table_name')
@@ -119,7 +119,7 @@ def export_state(root):
 def restore_state(payload,root):
     validate(payload);root=Path(root)
     for namespace,data in payload['state'].items():
-        env='production' if namespace=='production' else 'mock'
+        env='production' if namespace in ('production','live_ai') else 'mock'
         if data['environment']!=env:raise ValueError('environment_mismatch')
         base=root/ENV_ROOTS[namespace];base.mkdir(parents=True,exist_ok=True)
         dest=base/'content.sqlite'

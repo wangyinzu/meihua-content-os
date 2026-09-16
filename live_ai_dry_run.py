@@ -1,0 +1,102 @@
+"""Manual, one-account real-AI preparation. Never creates a publishing job."""
+import json
+import os
+import shutil
+from pathlib import Path
+from datetime import datetime,timezone
+from content_os import dump,utcnow
+from pipeline import Runtime
+from model_adapter import ResponsesAdapter,schema,usage
+from ai_decision import context,run
+from persistence import GitHubBranchStore,export_state
+
+
+class PreparationRuntime(Runtime):
+    def review(self,cid,platform,persist=True,**kwargs):
+        r=super().review(cid,platform,False,**kwargs)
+        # Preparation approval is NOT publishing approval. Keep every original
+        # gate visible; only publication-only prerequisites are deferred here.
+        deferred={'rights','integration','history','platform','semantic_review','approval','ai_review'}
+        r['publication_hard_blocks']=r['hard_blocks']
+        r['hard_blocks']=[b for b in r['hard_blocks'] if b['code'] not in deferred]
+        r['rights_result']='public_source_preparation_only'
+        r['status']='blocked' if r['hard_blocks'] else 'needs_approval'
+        r['publication_allowed']=False
+        if persist:
+            with self.db:
+                self.db.execute('INSERT INTO reviews(content_id,platform,version,data,created_at) VALUES(?,?,?,?,?)',(cid,platform,r['version'],dump(r),utcnow()))
+        return r
+    def enqueue(self,*a,**k):raise ValueError('real_publishing_forbidden')
+    def publish_due(self,*a,**k):raise ValueError('real_publishing_forbidden')
+
+
+def initialize(root):
+    base=Runtime(root);source=Runtime(root/'public_test');target=root/'live_ai'
+    try:
+        if (target/'content.sqlite').exists():return PreparationRuntime(target)
+        target.mkdir(parents=True,exist_ok=True);(target/'media').mkdir(exist_ok=True)
+        seed=json.loads((root/'seed.json').read_text(encoding='utf-8'))
+        seed['settings']['environment']='production'
+        projects=[p for p in source.rows('projects') if p['id']=='villa-dr']
+        assets=[a for a in source.rows('assets') if a['project_id']=='villa-dr' and a['data'].get('origin')=='public_web']
+        if not projects or not assets:raise ValueError('missing_cloud_public_assets')
+        for p in projects:
+            p['data'].update(ai_processing_allowed=True,test_only=False)
+            for d in p['data']['template'].values():
+                d['attribution']=d['attribution'].replace('MOCK 内部测试研究｜','')
+                d['generation_mode']='source_reference_for_live_ai'
+        for a in assets:
+            a['data'].update(ai_processing_allowed=True)
+            shutil.copyfile(source.root/a['data']['path'],target/a['data']['path'])
+        seed.update(projects=projects,assets=assets,facts=[f for f in source.rows('facts') if f['project_id']=='villa-dr'],licenses=[],history=base.rows('history'))
+        (target/'seed.json').write_text(json.dumps(seed,ensure_ascii=False),encoding='utf-8')
+        shutil.copytree(root/'rules',target/'rules',dirs_exist_ok=True)
+        app=PreparationRuntime(target);app.seed(target/'seed.json');app.pause(False)
+        app.config.update(ai_enabled=True,publishing_disabled=True,autonomy='human_approval')
+        app.config_path.write_text(dump(app.config),encoding='utf-8')
+        config={'daily_tokens':600000,'weekly_tokens':600000,'max_output_tokens':12000,
+                'maximum_attempts':1,'primary_only':True,'reasoning_effort':{'fast':'low','main':'medium','reasoning':'medium'},
+                'timeout_seconds':60,'max_images':6,'daily_cost':5,'weekly_cost':5,
+                'verified_image_token_upper_bound':12000,
+                'unknown_price_policy':'user_authorized_token_frequency_supplier_cap',
+                'supplier_enforced_total_usd':5,'budget_basis':'user_confirmed_dedicated_key_cap_no_auto_refill',
+                'prices_per_million':{}}
+        (target/'ai_config.json').write_text(dump(config),encoding='utf-8')
+        return app
+    finally:base.close();source.close()
+
+
+def execute(root):
+    if os.environ.get('LIVE_AI_CAP_CONFIRMED')!='5':raise ValueError('supplier_cap_confirmation_missing')
+    if not os.environ.get('AI_API_KEY'):raise ValueError('pending_ai_key')
+    app=initialize(root);now=datetime.now(timezone.utc);report={}
+    app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':'MH-VILLA-DR'}
+    try:
+        schema(app)
+        if app.db.execute('SELECT 1 FROM ai_calls').fetchone():raise ValueError('dry_run_already_attempted_manual_review_required')
+        report={'provider_label':'万闪X20','provider':os.environ['AI_PROVIDER'],'base_url':os.environ['AI_BASE_URL'],
+                'model_config':{x:os.environ.get('MODEL_'+x.upper()) for x in ('fast','main','reasoning')},
+                'real_publishing_enabled':False,'supplier_cap_usd':5,'cost_status':'unknown_until_supplier_billing_verified'}
+        daily=run(app,now);report['daily']=daily
+        if daily['state']!='completed':return report
+        decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(daily['decision_id'],)).fetchone()
+        result=json.loads(decision[0]);report['decision']=result
+        if not result.get('selected_project') or not result.get('independent_review',{}).get('approved'):return report
+        report['strategy_analysis']=run(app,now,task='weekly')
+        cid='MH-'+result['selected_project'].upper()
+        report['review']={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
+        report['preview']={p:app.latest(cid,p)['data'] for p in ('douyin','xiaohongshu')}
+        report['status']='needs_approval' if all(r['status']=='needs_approval' for r in report['review'].values()) else 'blocked'
+        assert app.db.execute('SELECT COUNT(*) FROM publish_jobs').fetchone()[0]==0
+        return report
+    finally:
+        report['usage']=usage(app,now)
+        report['calls']=[dict(r) for r in app.db.execute('SELECT c.*,d.base_url,d.reasoning_effort,d.reasoning_tokens,d.latency_ms,d.attempt,d.fallback,d.cost_source FROM ai_calls c LEFT JOIN ai_call_details d ON c.id=d.call_id')]
+        (app.root/'live_acceptance.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+        app.close()
+        # Failed and unknown attempts persist too; rerunning cannot erase spend.
+        GitHubBranchStore().save(export_state(root))
+        print(json.dumps(report,ensure_ascii=False))
+
+
+if __name__=='__main__':execute(Path('runtime'))

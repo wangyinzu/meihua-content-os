@@ -98,7 +98,7 @@ class AITests(unittest.TestCase):
                 self.assertEqual(data['input'][0]['content'][1]['type'],'input_image')
                 self.assertEqual(timeout,45)
                 return Reply()
-        with patch('urllib.request.build_opener',return_value=Opener()):
+        with patch('urllib.request.build_opener',return_value=Opener()), patch('ssl.create_default_context'):
             a=ResponsesAdapter(self.app)
             self.assertTrue(a.call('vision','main',{},self.now,'JSON',[{'type':'input_image','image_url':'data:image/png;base64,AA=='}])[0]['ok'])
     def test_no_http_or_credential_in_url(self):

@@ -1,0 +1,53 @@
+import json
+import unittest
+from datetime import datetime,timezone
+from unittest.mock import patch
+from test_ai import AITests,response
+from model_adapter import AIUnavailable
+from ai_guardrails import in_window,GuardBlocked
+
+
+class GuardTests(AITests):
+    # Reuse fixture only; inherited adapter tests remain in their original suite.
+    def setUp(self):
+        super().setUp();self.app.environment='production'
+        self.app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':'test-content'}
+        (self.root/'ai_config.json').write_text(json.dumps({'daily_cost':5,'weekly_cost':5,'maximum_attempts':1,
+          'primary_only':True,'supplier_enforced_total_usd':5,'unknown_price_policy':'user_authorized_token_frequency_supplier_cap'}))
+    def test_window_closed(self):
+        self.app.ai_call_options={}
+        with self.assertRaisesRegex(AIUnavailable,'outside_run_window'):self.adapter().call('screen','fast',{},self.now,'JSON')
+    def test_unknown_task(self):
+        with self.assertRaisesRegex(AIUnavailable,'task_not_allowlisted'):self.adapter().call('healthcheck','fast',{},self.now,'JSON')
+    def test_reuse(self):
+        calls=[];a=self.adapter(lambda *x:(calls.append(1) or response({'ok':True})))
+        first=a.call('screen','fast',{},self.now,'JSON')
+        self.assertEqual(first,a.call('screen','fast',{},self.now,'JSON'));self.assertEqual(len(calls),1)
+    def test_input_guard(self):
+        with self.assertRaisesRegex(AIUnavailable,'input_token_limit'):self.adapter().call('screen','fast',{'x':'a'*31000},self.now,'JSON')
+    def test_output_tier(self):
+        a=self.adapter();a.call('screen','fast',{},self.now,'JSON');self.assertEqual(a.config['max_output_tokens'],2000)
+    def test_reasoning_not_for_simple_task(self):
+        with self.assertRaisesRegex(AIUnavailable,'reasoning_task'):self.adapter().call('screen','reasoning',{},self.now,'JSON')
+    def test_hourly_guard(self):
+        a=self.adapter();a.call('screen','fast',{},self.now,'JSON')
+        with patch.dict('os.environ',{'MAX_AI_CALLS_PER_HOUR':'1'}):
+            with self.assertRaisesRegex(GuardBlocked,'rate_limit_hour'):a.call('screen','fast',{'version':2},self.now,'JSON')
+    def test_reasoning_usage_latency(self):
+        def reply(*a):
+            r=response({'ok':True});r['usage']['output_tokens_details']={'reasoning_tokens':12};return r
+        self.adapter(reply).call('screen','fast',{},self.now,'JSON')
+        row=self.app.db.execute('SELECT * FROM ai_call_details').fetchone()
+        self.assertEqual(row['reasoning_tokens'],12);self.assertGreaterEqual(row['latency_ms'],0)
+    def test_time_zone_and_independent_weekly(self):
+        w={'timezone':'Asia/Shanghai','daily':[{'weekdays':[3],'start':'08:00','end':'09:00'}]}
+        t=datetime(2026,9,16,0,30,tzinfo=timezone.utc)
+        self.assertTrue(in_window(t,'topic_ranking',w));self.assertFalse(in_window(t,'weekly_review',w))
+
+
+# Prevent unittest from copying the legacy test cases onto the production fixture.
+for name in list(AITests.__dict__):
+    if name.startswith('test_') and name not in GuardTests.__dict__:setattr(GuardTests,name,None)
+del AITests
+
+if __name__=='__main__':unittest.main()

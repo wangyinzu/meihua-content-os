@@ -22,6 +22,7 @@ def schema(app):
     CREATE TABLE IF NOT EXISTS ai_calls(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,state TEXT NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost REAL,reserved_tokens INTEGER NOT NULL,reserved_cost REAL,error_code TEXT);
     CREATE TABLE IF NOT EXISTS ai_decisions(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,input_refs TEXT NOT NULL,result TEXT NOT NULL,call_ids TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ai_runs(key TEXT PRIMARY KEY,at TEXT NOT NULL,state TEXT NOT NULL,decision_id TEXT,error_code TEXT);
+    CREATE TABLE IF NOT EXISTS ai_call_details(call_id TEXT PRIMARY KEY,base_url TEXT NOT NULL,reasoning_effort TEXT,reasoning_tokens INTEGER,latency_ms INTEGER,attempt INTEGER NOT NULL,fallback INTEGER NOT NULL,cost_source TEXT,response_id TEXT);
     ''')
 
 
@@ -77,6 +78,8 @@ class ResponsesAdapter:
                  'input':[{'role':'user','content':blocks}],
                  'text':{'format':{'type':'json_object'}},
                  'max_output_tokens':self.config['max_output_tokens']}
+        effort=getattr(self,'request_reasoning_effort',None)
+        if effort:payload['reasoning']={'effort':effort}
         req=urllib.request.Request(base+'/responses',data=dump(payload).encode(),
                                    headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
         opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
@@ -85,12 +88,23 @@ class ResponsesAdapter:
         if len(raw)>2_000_000:raise AIUnavailable('response_too_large')
         return json.loads(raw)
 
-    def call(self, task, tier, context, now, instruction, images=None, critical=False):
+    def call(self, task, tier, context, now, instruction, images=None, critical=False, **options):
         images=images or []
         provider=os.environ.get('AI_PROVIDER','')
         if provider not in ('openai','openai_compatible'):raise AIUnavailable('pending_ai_provider')
         primary=os.environ.get('MODEL_'+tier.upper(),'')
         if not primary:raise AIUnavailable('pending_ai_model')
+        admission=None
+        if self.app.environment=='production':
+            from ai_guardrails import plan,cached,ALIASES,GuardBlocked
+            opts=dict(getattr(self.app,'ai_call_options',{}));opts.update(options)
+            try:
+                admission=plan(self.app,ALIASES.get(task,task),tier,provider,primary,instruction,context,images,self.config,opts)
+                reuse=cached(self.app,admission)
+                if reuse:return reuse
+            except GuardBlocked as e:raise AIUnavailable(str(e)) from None
+            self.config['max_output_tokens']=admission['max_output_tokens']
+            now=admission['now']
         raw=dump(context)
         image_count=sum(x.get('type')=='input_image' for x in images)
         if len(raw.encode())>self.config['max_input_bytes'] or image_count>self.config['max_images']:
@@ -99,9 +113,10 @@ class ResponsesAdapter:
         near_budget=any(summary[p]['budget_tokens']>=self.config['daily_tokens' if p=='day' else 'weekly_tokens']*self.config['warning_ratio']*(1-self.config['safety_reserve']) or
                         (self.config['daily_cost' if p=='day' else 'weekly_cost'] is not None and summary[p]['budget_cost']>=self.config['daily_cost' if p=='day' else 'weekly_cost']*self.config['warning_ratio']*(1-self.config['safety_reserve'])) for p in ('day','week'))
         if near_budget:self.app.notify('ai_budget_warning','warning','AI用量接近预算；降低非关键任务模型档位，保留独立审核')
-        if not critical and near_budget:
+        if not critical and near_budget and not admission:
             primary=os.environ.get('MODEL_FAST','') or primary
         models=[primary]+[x.strip() for x in os.environ.get('MODEL_'+tier.upper()+'_FALLBACK','').split(',') if x.strip()]
+        if self.config.get('primary_only'):models=[primary]
         call_ids=[]
         for attempt in range(self.config['maximum_attempts']):
             model=models[min(attempt,len(models)-1)]
@@ -109,15 +124,22 @@ class ResponsesAdapter:
             price=self.config['prices_per_million'].get(model)
             if price and any(type(price.get(k)) not in (int,float) or not math.isfinite(price[k]) or price[k]<0 for k in ('input','output')):raise AIUnavailable('invalid_ai_price')
             reserve_cost=reserve*max(price['input'],price['output'])/1e6 if price else None
+            if admission:
+                reserve=admission['estimated_input_tokens']+admission['max_output_tokens']
+                reserve_cost=admission['estimated_cost']
             cid=uuid.uuid4().hex
             # Reserve before the request; crashes and unknown outcomes retain reservation.
             try:
                 self.app.db.execute('BEGIN IMMEDIATE')
+                if admission:
+                    from ai_guardrails import check_budget,reserve as guard_reserve
+                    check_budget(self.app,admission,self.config)
+                    guard_reserve(self.app,cid,admission)
                 for period in ('day','week'):
                     stat=usage_totals(self.app,now,period)
                     token_limit=self.config['daily_tokens' if period=='day' else 'weekly_tokens']
                     cost_limit=self.config['daily_cost' if period=='day' else 'weekly_cost']
-                    fraction=1 if critical else 1-self.config['safety_reserve']
+                    fraction=1 if critical or admission else 1-self.config['safety_reserve']
                     if stat[0]+reserve>token_limit*fraction:raise AIBudgetExceeded('token_budget_exceeded')
                     if cost_limit is not None and (reserve_cost is None or stat[2] or stat[1]+reserve_cost>cost_limit*fraction):
                         raise AIBudgetExceeded('cost_budget_exceeded_or_unknown_price')
@@ -125,20 +147,39 @@ class ResponsesAdapter:
                 self.app.db.commit()
             except Exception:self.app.db.rollback();raise
             call_ids.append(cid)
+            effort=self.config.get('reasoning_effort',{}).get(tier)
+            self.request_reasoning_effort=effort
+            # Omit unsafe URL components from telemetry; transport validates URL.
+            parts=urlsplit(os.environ.get('AI_BASE_URL',''))
+            safe_base=(parts.scheme+'://'+(parts.hostname or '')+parts.path) if not parts.username and not parts.password else '[invalid]'
+            with self.app.db:self.app.db.execute('INSERT INTO ai_call_details(call_id,base_url,reasoning_effort,attempt,fallback) VALUES(?,?,?,?,?)',(cid,safe_base,effort,attempt+1,int(model!=primary)))
+            started=time.monotonic()
             try:
                 result=self.transport(model,instruction,context,images)
+                elapsed=round((time.monotonic()-started)*1000)
                 u=result.get('usage') or {};it=u.get('input_tokens');ot=u.get('output_tokens')
                 if type(it) is not int or type(ot) is not int or it<0 or ot<0:it=ot=None
                 cost=(it*price['input']+ot*price['output'])/1e6 if price and it is not None else None
+                cost_source='configured_rate_estimate' if cost is not None else 'unknown'
+                billed=result.get('cost_usd')
+                if type(billed) in (int,float) and math.isfinite(billed) and billed>=0:
+                    cost=billed;cost_source='provider_reported_usd'
+                rt=(u.get('output_tokens_details') or {}).get('reasoning_tokens')
+                if type(rt) is not int or rt<0:rt=None
+                with self.app.db:self.app.db.execute('UPDATE ai_call_details SET reasoning_tokens=?,latency_ms=?,cost_source=? WHERE call_id=?',(rt,elapsed,cost_source,cid))
                 with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="received",input_tokens=?,output_tokens=?,cost=? WHERE id=?',(it,ot,cost,cid))
+                if admission and ((cost is not None and cost>admission['max_cost']) or (it is not None and it>admission['estimated_input_tokens']) or (ot is not None and ot>admission['max_output_tokens'])):raise AIUnavailable('returned_usage_exceeds_guard')
                 if result.get('status')!='completed':raise AIUnavailable('model_response_incomplete')
                 text=''.join(c.get('text','') for item in result.get('output',[]) if item.get('type')=='message' for c in item.get('content',[]) if c.get('type')=='output_text')
                 if os.environ.get('AI_API_KEY') and os.environ['AI_API_KEY'] in text:raise AIUnavailable('secret_echo_rejected')
                 value=json.loads(text)
                 if not isinstance(value,dict):raise AIUnavailable('invalid_model_json')
                 with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="completed" WHERE id=?',(cid,))
+                if admission:
+                    with self.app.db:self.app.db.execute('UPDATE ai_call_admission SET result=? WHERE call_id=?',(dump(value),cid))
                 return value,call_ids
             except Exception as exc:
+                with self.app.db:self.app.db.execute('UPDATE ai_call_details SET latency_ms=? WHERE call_id=?',(round((time.monotonic()-started)*1000),cid))
                 code=('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__)
                 with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=? WHERE id=?',(code,cid))
                 # Never persist server error bodies, request headers or exceptions with secrets.
