@@ -1,7 +1,7 @@
 name: Meihua Content OS zero-cost test
 on:
   schedule:
-    - cron: '23 1 * * *'
+    - cron: '47 6 * * *'
   workflow_dispatch:
     inputs:
       initialize:
@@ -48,6 +48,38 @@ jobs:
           else
             python cloud_once.py --root runtime
           fi
+      - name: Validate cloud state and restore
+        run: |
+          python cloud_checkpoint.py pack runtime verification.zip
+          python cloud_checkpoint.py unpack verification.zip verified-copy
+          python - <<'PY'
+          import json, sqlite3, os
+          from pathlib import Path
+          from pipeline import Runtime
+          report=json.loads(Path('runtime/ai_runtime_status.json').read_text())
+          assert report['ai_mode']=='mock_test' and report['real_ai_calls']==0
+          assert report['queue_days']==14 and not report['real_publication_allowed']
+          counts={}
+          for name,root in [('production','runtime'),('mock','runtime/ai_test')]:
+              app=Runtime(Path(root))
+              assert app.db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
+              counts[name]={t:app.db.execute('SELECT COUNT(*) FROM '+t).fetchone()[0] for t in ['runtime_runs','queue','reviews','events','publish_jobs']}
+              assert counts[name]['events']>0 and counts[name]['reviews']>0
+              if name=='production':
+                  assert app.environment=='production' and app.config['publishing_disabled']
+                  assert app.db.execute("SELECT COUNT(*) FROM publish_jobs WHERE state='published'").fetchone()[0]==0
+              else:
+                  assert app.environment=='mock'
+              assert app.review('MH-VILLA-DR','douyin',False)['status']=='blocked_rights'
+              app.close()
+              restored=sqlite3.connect('verified-copy'+('/ai_test' if name=='mock' else '')+'/content.sqlite')
+              assert restored.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
+              assert restored.execute('SELECT COUNT(*) FROM events').fetchone()[0]==counts[name]['events']
+              restored.close()
+          print(json.dumps({'mock_ai':report,'database_counts':counts,'checkpoint_restore':'passed','real_publishing':False},ensure_ascii=False))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as out:
+              out.write('\nCloud validation passed: Mock AI, 14-day queue, reviews, event logs, blocked rights, database restore; real publishing disabled.\n')
+          PY
       - name: Pack verified state
         run: python cloud_checkpoint.py pack runtime state.zip
       - name: Preserve state
