@@ -3,13 +3,8 @@ on:
   schedule:
     - cron: '47 6 * * *'
   workflow_dispatch:
-    inputs:
-      initialize:
-        description: First run only; bootstrap a new test deployment
-        type: boolean
-        default: false
 permissions:
-  contents: read
+  contents: write
   actions: read
 concurrency:
   group: meihua-content-os-state
@@ -21,74 +16,32 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
-      AI_PROVIDER: ${{ vars.AI_PROVIDER }}
-      AI_BASE_URL: ${{ vars.AI_BASE_URL }}
-      AI_API_KEY: ${{ secrets.AI_API_KEY }}
-      MODEL_FAST: ${{ vars.MODEL_FAST }}
-      MODEL_MAIN: ${{ vars.MODEL_MAIN }}
-      MODEL_REASONING: ${{ vars.MODEL_REASONING }}
+      CLOUD_CHECKPOINT_MAX_MB: '64'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
-      - name: Restore checkpoint
-        if: ${{ !inputs.initialize }}
-        run: python cloud_checkpoint.py fetch runtime
-      - name: Initialize first deployment
-        if: ${{ inputs.initialize }}
-        run: python cloud_checkpoint.py initialize cloud-seed.zip runtime
-      - name: Run preparation and isolated Mock AI
-        env:
-          INITIALIZE: ${{ inputs.initialize }}
+      - name: Restore durable business state with short-term media cache
+        run: python cloud_v1.py restore --root runtime
+      - name: Full regression against isolated test databases
         run: |
-          if [ "$INITIALIZE" = "true" ]; then
-            python cloud_once.py --root runtime --initialize
-          else
-            python cloud_once.py --root runtime
-          fi
-      - name: Validate cloud state and restore
-        run: |
-          python cloud_checkpoint.py pack runtime verification.zip
-          python cloud_checkpoint.py unpack verification.zip verified-copy
-          python - <<'PY'
-          import json, sqlite3, os
-          from pathlib import Path
-          from pipeline import Runtime
-          report=json.loads(Path('runtime/ai_runtime_status.json').read_text())
-          assert report['ai_mode']=='mock_test' and report['real_ai_calls']==0
-          assert report['queue_days']==14 and not report['real_publication_allowed']
-          counts={}
-          for name,root in [('production','runtime'),('mock','runtime/ai_test')]:
-              app=Runtime(Path(root))
-              assert app.db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
-              counts[name]={t:app.db.execute('SELECT COUNT(*) FROM '+t).fetchone()[0] for t in ['runtime_runs','queue','reviews','events','publish_jobs']}
-              assert counts[name]['events']>0 and counts[name]['reviews']>0
-              if name=='production':
-                  assert app.environment=='production' and app.config['publishing_disabled']
-                  assert app.db.execute("SELECT COUNT(*) FROM publish_jobs WHERE state='published'").fetchone()[0]==0
-              else:
-                  assert app.environment=='mock'
-              assert app.review('MH-VILLA-DR','douyin',False)['status']=='blocked_rights'
-              app.close()
-              restored=sqlite3.connect('verified-copy'+('/ai_test' if name=='mock' else '')+'/content.sqlite')
-              assert restored.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
-              assert restored.execute('SELECT COUNT(*) FROM events').fetchone()[0]==counts[name]['events']
-              restored.close()
-          print(json.dumps({'mock_ai':report,'database_counts':counts,'checkpoint_restore':'passed','real_publishing':False},ensure_ascii=False))
-          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as out:
-              out.write('\nCloud validation passed: Mock AI, 14-day queue, reviews, event logs, blocked rights, database restore; real publishing disabled.\n')
-          PY
-      - name: Pack verified state
+          cp runtime/seed.json seed.json
+          cp -r runtime/media media
+          cp -r runtime/rules rules
+          python -m unittest test_public_assets test_learning test_content_os test_runtime test_maintenance test_ai test_cloud
+      - name: Public JUMA collection and complete isolated Mock workflow
+        run: python cloud_v1.py run --root runtime
+      - name: Pack short-term cache
         run: python cloud_checkpoint.py pack runtime state.zip
-      - name: Preserve state
+      - name: Preserve short-term cache only
         uses: actions/upload-artifact@v4
         with:
           name: content-state
           path: state.zip
-          retention-days: 7
+          retention-days: 3
           if-no-files-found: error
       - name: Failure summary
         if: failure()
-        run: echo 'Content OS failed. Previous successful checkpoint is retained. Do not re-initialize; inspect this run.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Content OS failed. Durable business state remains on content-os-data. Real AI and publishing are disabled. Inspect logs; never reset the database.' >> "$GITHUB_STEP_SUMMARY"
