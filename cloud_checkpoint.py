@@ -47,7 +47,7 @@ def fetch(target):
     if proc.returncode:raise ValueError('Unable to query private checkpoint inventory')
     artifacts=[a for a in json.loads(proc.stdout)['artifacts'] if not a['expired']]
     if not artifacts:raise ValueError('No checkpoint: initialize manually or restore a backup; automatic reset is forbidden')
-    latest=max(artifacts,key=lambda a:a['id'])
+    latest=max(artifacts,key=lambda a:(a['created_at'],a['id']))
     with tempfile.TemporaryDirectory() as td:
         proc=subprocess.run(['gh','run','download',str(latest['workflow_run']['id']),'--repo',repo,'--name','content-state','--dir',td],capture_output=True,text=True)
         if proc.returncode:raise ValueError('Unable to download checkpoint')
