@@ -59,6 +59,8 @@ def execute(root):
     root=Path(root);app=PreparationRuntime(root/'live_ai');report={'status':'blocked','real_publishing_enabled':False};now=datetime.now(timezone.utc)
     try:
         schema(app);migrate(app)
+        from cloud_v1 import hydrate
+        hydrate(app)
         cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'));prior=dict(cfg)
         cfg.update(daily_cost=25,weekly_cost=25,dry_run_total_cost=25)
         (app.root/'ai_config.json').write_text(dump(cfg),encoding='utf-8')

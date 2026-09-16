@@ -72,6 +72,23 @@ class NineImageTests(unittest.TestCase):
         finally:target.close()
 
 class BoundedVisualTests(unittest.TestCase):
+    def test_hydrate_restores_exact_bytes_without_changing_metadata(self):
+        from cloud_v1 import hydrate
+        import tempfile
+        from pathlib import Path
+        raw=b'original-bytes'
+        with tempfile.TemporaryDirectory() as td:
+            row={'id':'asset','data':{'path':'media/a.jpg','origin':'public_web','source_page':'https://example.invalid/project','source_url':'https://example.invalid/a.jpg','sha256':hashlib.sha256(raw).hexdigest()}}
+            class App:
+                root=Path(td)
+                def rows(self,_):return [row]
+                def setting(self,_):return {}
+            class Client:
+                def get(self,*args):return args[0],'image/jpeg',raw
+            before=copy.deepcopy(row)
+            with patch('cloud_v1.PublicClient',Client):hydrate(App())
+            self.assertEqual((Path(td)/'media/a.jpg').read_bytes(),raw)
+            self.assertEqual(row,before)
     def test_batches_fit_existing_six_image_guard(self):
         from nine_image_ai import batches
         self.assertEqual([len(x) for x in batches(list(range(10)))],[5,5])
