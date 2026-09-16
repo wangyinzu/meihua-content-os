@@ -25,7 +25,7 @@ def tick(app,now=None,make_backup=True):
         with app.db:
             run=app.db.execute('INSERT INTO runtime_runs(started_at,status,environment,integration_verified) VALUES(?,?,?,?)',(utcnow(),'running',app.environment,int(all(app.integration_ready(p) for p in ('douyin','xiaohongshu'))))).lastrowid
         if not app.setting('paused'):
-            if app.environment=='mock' and app.config.get('public_collection',{}).get('enabled'):
+            if app.environment in ('mock','production') and app.config.get('public_collection',{}).get('enabled'):
                 from public_assets import collect as collect_public
                 collect_public(app)
             index_assets(app)

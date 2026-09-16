@@ -191,7 +191,7 @@ def discover(client,url,limit):
 
 
 def ingest(app,client,url,config):
-    if app.environment!='mock':raise ValueError('public_collection_test_only')
+    if app.environment not in ('mock','production'):raise ValueError('public_collection_environment_unsupported')
     source=canonical(url)
     if source in (app.setting('source_restrictions') or {}):return {'status':'restricted_source','source':source}
     final,kind,raw=client.get(url)
@@ -268,7 +268,7 @@ def ingest(app,client,url,config):
         project['medium']=medium
         label='实景摄影' if medium=='photography' else '建筑效果图'
         project['attribution']='MOCK 内部研究｜'+label+'；第三方项目，非美华建设业绩。来源：'+source
-    project.update(public_collection=True,public_collection_at=utcnow(),test_only=True,company_participation=False)
+    project.update(public_collection=True,public_collection_at=utcnow(),test_only=(app.environment=='mock'),company_participation=False)
     # New image selection gets a new revision; prior approvals cannot apply to it.
     if existing and project.get('template'):
         for draft in project['template'].values():
@@ -288,7 +288,7 @@ def ingest(app,client,url,config):
 
 
 def collect(app,client=None,force=False):
-    if app.environment!='mock':raise ValueError('public_collection_test_only')
+    if app.environment not in ('mock','production'):raise ValueError('public_collection_environment_unsupported')
     config=DEFAULT|app.config.get('public_collection',{})
     config['images_per_project']=max(16,config['images_per_project'])
     config['pages_per_source']=max(4,config['pages_per_source'])
@@ -321,7 +321,7 @@ def collect(app,client=None,force=False):
     checkpoint['batches']=int(checkpoint.get('batches',0))+1
     checkpoint['last_batch_at']=utcnow(); checkpoint['last_results']=len(results)
     checkpoint_path(app).write_text(json.dumps(checkpoint,ensure_ascii=False,indent=2),encoding='utf-8')
-    report={'status':'completed','environment':'mock','results':results,'network_bytes':client.bytes,'real_publication_allowed':False,'inventory':inventory_status(app),'batch':checkpoint['batches']}
+    report={'status':'completed','environment':app.environment,'results':results,'network_bytes':client.bytes,'real_publication_allowed':False,'inventory':inventory_status(app),'batch':checkpoint['batches']}
     (app.root/'public_collection_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     with app.db:app.event('public_collection_cycle',report)
     return report
