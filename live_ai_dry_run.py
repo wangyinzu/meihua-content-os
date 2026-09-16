@@ -24,6 +24,11 @@ If selected_project is null, platforms must be an empty object, not per-platform
 Review draft quality and evidence independently; do not require publication approval before preparing its own draft.'''
 
 
+def authorized_budget_config(config, total_cap):
+    """Only change the cumulative allocation; retain all independent guards."""
+    return dict(config, dry_run_total_cost=total_cap)
+
+
 def apply_verified_review_edits(result, appearance_only=False):
     """Exact editorial edits requested by review cbf529; no model regeneration."""
     substitutions={'浅色石质台面':'浅色台面','浅色石材':'浅色表面',
@@ -137,7 +142,7 @@ def execute(root):
         adapter=None
         if budget_resume:
             config=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'))
-            config.update(dry_run_total_cost=total_cap,daily_cost=total_cap,weekly_cost=total_cap)
+            config=authorized_budget_config(config,total_cap)
             (app.root/'ai_config.json').write_text(dump(config),encoding='utf-8')
             # Keep supplier_enforced_total_usd factual: the supplier-side setting
             # has not been changed here. Its smaller cap may still reject calls.

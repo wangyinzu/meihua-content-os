@@ -68,6 +68,14 @@ class BudgetResumeTests(UpstreamTests):
             check_budget(self.app,p,dict(config,dry_run_total_cost=21))
         p['estimated_cost']=6
         with self.assertRaisesRegex(GuardBlocked,'budget_blocked'):check_budget(self.app,p,config)
+    def test_cumulative_change_preserves_other_guardrails(self):
+        from live_ai_dry_run import authorized_budget_config
+        original={'dry_run_total_cost':10,'daily_cost':10,'weekly_cost':10,'maximum_attempts':1,'supplier_enforced_total_usd':5}
+        revised=authorized_budget_config(original,20)
+        self.assertEqual(revised['dry_run_total_cost'],20)
+        self.assertEqual(original['dry_run_total_cost'],10)
+        self.assertEqual({k:v for k,v in revised.items() if k!='dry_run_total_cost'},
+                         {k:v for k,v in original.items() if k!='dry_run_total_cost'})
     def test_twenty_cap_preserves_prior_reservations(self):
         ResponsesAdapter(self.app)
         self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?)',
