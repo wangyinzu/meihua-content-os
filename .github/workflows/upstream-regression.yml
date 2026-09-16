@@ -1,0 +1,50 @@
+name: Upstream retry regression and budget preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  regression:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python cloud_v1.py restore --root runtime
+      - name: Complete offline regression
+        run: |
+          cp runtime/seed.json seed.json
+          cp -r runtime/media media
+          cp -r runtime/rules rules
+          python -m unittest test_upstream_errors test_responses_decoder test_raw_response_diagnostic test_response_diagnostic test_ai_guardrails test_ai test_learning test_public_assets test_content_os test_runtime test_maintenance test_cloud
+      - name: Read-only budget preflight; no AI credentials or requests
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import datetime,timezone
+          from pathlib import Path
+          from pipeline import Runtime
+          from model_adapter import settings
+          from ai_guardrails import check_budget,GuardBlocked
+          app=Runtime(Path('runtime/live_ai'))
+          try:
+              total=app.db.execute('SELECT SUM(COALESCE(cost,reserved_cost,0)) FROM ai_calls WHERE environment=?',(app.environment,)).fetchone()[0] or 0
+              report={'reserved_or_known_cost_usd':total,'next_main_allocation_usd':1.5,'total_cap_usd':5,'real_api_calls':0,'publishing_enabled':False}
+              try:
+                  check_budget(app,{'now':datetime.now(timezone.utc),'estimated_cost':1.5},settings(app))
+                  report['state']='budget_passed_no_request_authorized_by_this_workflow'
+              except GuardBlocked as e:
+                  report.update(state='blocked',reason=str(e))
+              print(json.dumps(report))
+          finally:app.close()
+          PY
