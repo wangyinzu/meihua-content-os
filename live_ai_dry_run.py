@@ -37,6 +37,7 @@ def initialize(root):
         target.mkdir(parents=True,exist_ok=True);(target/'media').mkdir(exist_ok=True)
         seed=json.loads((root/'seed.json').read_text(encoding='utf-8'))
         seed['settings']['environment']='production'
+        seed['settings']['source_restrictions']=(base.setting('source_restrictions') or {}) | (source.setting('source_restrictions') or {})
         projects=[p for p in source.rows('projects') if p['id']=='villa-dr']
         assets=[a for a in source.rows('assets') if a['project_id']=='villa-dr' and a['data'].get('origin')=='public_web']
         if not projects or not assets:raise ValueError('missing_cloud_public_assets')
@@ -92,6 +93,12 @@ def execute(root):
     finally:
         report['usage']=usage(app,now)
         report['calls']=[dict(r) for r in app.db.execute('SELECT c.*,d.base_url,d.reasoning_effort,d.reasoning_tokens,d.latency_ms,d.attempt,d.fallback,d.cost_source FROM ai_calls c LEFT JOIN ai_call_details d ON c.id=d.call_id')]
+        from ai_guardrails import SHANGHAI
+        for call in report['calls']:
+            call['time_shanghai']=datetime.fromisoformat(call['at']).astimezone(SHANGHAI).isoformat()
+            a=app.db.execute('SELECT * FROM ai_call_admission WHERE call_id=?',(call['id'],)).fetchone()
+            call['admission']=dict(a) if a else None
+            if call['admission']:call['admission'].pop('result',None)
         (app.root/'live_acceptance.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         app.close()
         # Failed and unknown attempts persist too; rerunning cannot erase spend.
