@@ -8,6 +8,14 @@ from upstream_errors import SupplierUpstreamError
 
 
 class BudgetResumeTests(UpstreamTests):
+    def test_preparation_scope_preserves_hard_rules(self):
+        from live_ai_dry_run import preparation_instruction
+        self.assertEqual(preparation_instruction('screen','original'),'original')
+        for task in ('editor','review'):
+            p=preparation_instruction(task,'original')
+            self.assertTrue(p.startswith('original'))
+            for phrase in ('never claim authorization','explicit source prohibitions','paid-use restrictions','takedown','Keep attribution and source_url unchanged','platforms must be an empty object'):
+                self.assertIn(phrase,p)
     def test_default_five_and_explicit_ten(self):
         def fail():raise SupplierUpstreamError()
         with self.assertRaises(AIUnavailable):self.invoke(fail)

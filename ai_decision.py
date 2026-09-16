@@ -138,7 +138,7 @@ def run(app, now=None, adapter=None, task='daily', retry=False, resume_scope=Non
     period=local.strftime('%Y-%m-%d' if task=='daily' else '%G-W%V' if task=='weekly' else '%Y-%m')
     key=f'{app.environment}:{task}:{period}'
     if resume_scope is not None:
-        if resume_scope!='authorized-budget-10' or retry:raise AIUnavailable('invalid_resume_scope')
+        if resume_scope not in ('authorized-budget-10','authorized-budget-10-preparation') or retry:raise AIUnavailable('invalid_resume_scope')
         key+=':'+resume_scope
     if retry:
         prior=app.db.execute('SELECT state FROM ai_runs WHERE key=?',(key,)).fetchone()
@@ -197,7 +197,8 @@ For each platform return the same required fields as its existing template, adap
         with app.db:app.db.execute('UPDATE ai_runs SET state="completed",decision_id=? WHERE key=?',(decision,key))
         return {'state':'completed','decision_id':decision,'environment':app.environment}
     except Exception as exc:
-        code=str(exc) if isinstance(exc,AIUnavailable) else type(exc).__name__
+        from ai_guardrails import GuardBlocked
+        code=str(exc) if isinstance(exc,(AIUnavailable,GuardBlocked)) else type(exc).__name__
         with app.db:app.db.execute('UPDATE ai_runs SET state="blocked",error_code=? WHERE key=?',(code,key))
         app.notify('ai:'+task,'blocker','AI任务暂停：'+code,now)
         return {'state':'blocked','reason':code}

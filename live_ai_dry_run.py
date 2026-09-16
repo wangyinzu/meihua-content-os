@@ -11,6 +11,19 @@ from ai_decision import context,run
 from persistence import GitHubBranchStore,export_state
 
 
+def preparation_instruction(task,instruction):
+    if task not in ('editor','review'):return instruction
+    return instruction+''' This execution is private pre-publication draft preparation only.
+The program's PreparationRuntime has already separated preparation gates from publication prerequisites.
+Missing standalone publication permission and needs_approval are NOT prohibitions on preparing a private draft;
+retain them as publication limitations and never claim authorization. The target is human approval, not publication.
+All factual, privacy, duplication, explicit source prohibitions, paid-use restrictions and takedown rules remain binding.
+Use only the supplied verified facts and visible eligible assets. Existing template prose is a reference, not a fact:
+make all image-count statements match the actual selected asset IDs. Keep attribution and source_url unchanged.
+If selected_project is null, platforms must be an empty object, not per-platform null placeholders.
+Review draft quality and evidence independently; do not require publication approval before preparing its own draft.'''
+
+
 class PreparationRuntime(Runtime):
     def review(self,cid,platform,persist=True,**kwargs):
         r=super().review(cid,platform,False,**kwargs)
@@ -76,8 +89,10 @@ def execute(root):
         schema(app)
         sse_retry=os.environ.get('LIVE_AI_RETRY_SSE_FIX')=='1'
         budget_resume=os.environ.get('LIVE_AI_RESUME_BUDGET_10')=='1'
+        preparation_fix=budget_resume and os.environ.get('LIVE_AI_PREPARATION_FIX')=='1'
         authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1' or sse_retry or budget_resume
         retry_marker='budget_10_resume_attempted' if budget_resume else ('sse_input_fix_attempted' if sse_retry else 'json_input_fix_attempted')
+        if preparation_fix:retry_marker='budget_10_preparation_fix_attempted'
         if app.db.execute('SELECT 1 FROM ai_calls').fetchone() and not authorized_retry:raise ValueError('dry_run_already_attempted_manual_review_required')
         if authorized_retry:
             if app.setting(retry_marker):raise ValueError('json_input_fix_already_attempted')
@@ -97,7 +112,10 @@ def execute(root):
             class ResumeAdapter(ResponsesAdapter):
                 def call(self,task,*args,**kwargs):
                     self.upstream_attempt_limit=2 if task=='editor' else 3
-                    if task=='editor':kwargs['force_regenerate']=True
+                    if task=='editor':kwargs['force_regenerate']=not preparation_fix
+                    if task in ('editor','review'):
+                        args=list(args)
+                        args[3]=preparation_instruction(task,args[3])
                     return super().call(task,*args,**kwargs)
             adapter=ResumeAdapter(app)
             with app.db:app.event('temporary_dry_run_budget',{'total_cap':10,'prior_cap':5,'publishing_enabled':False})
@@ -106,7 +124,8 @@ def execute(root):
                 'model_config':{x:os.environ.get('MODEL_'+x.upper()) for x in ('fast','main','reasoning')},
                 'real_publishing_enabled':False,'supplier_cap_usd':5,'cost_status':'unknown_until_supplier_billing_verified'}
         if budget_resume:report['dry_run_total_cap_usd']=10
-        daily=run(app,now,adapter=adapter,retry=authorized_retry and not budget_resume,resume_scope='authorized-budget-10' if budget_resume else None);report['daily']=daily
+        scope=('authorized-budget-10-preparation' if preparation_fix else 'authorized-budget-10') if budget_resume else None
+        daily=run(app,now,adapter=adapter,retry=authorized_retry and not budget_resume,resume_scope=scope);report['daily']=daily
         if daily['state']!='completed':return report
         decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(daily['decision_id'],)).fetchone()
         result=json.loads(decision[0]);report['decision']=result
