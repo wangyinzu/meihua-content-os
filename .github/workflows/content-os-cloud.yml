@@ -1,0 +1,62 @@
+name: Meihua Content OS zero-cost test
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+    inputs:
+      initialize:
+        description: First run only; bootstrap a new test deployment
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  cycle:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AI_PROVIDER: ${{ vars.AI_PROVIDER }}
+      AI_BASE_URL: ${{ vars.AI_BASE_URL }}
+      AI_API_KEY: ${{ secrets.AI_API_KEY }}
+      MODEL_FAST: ${{ vars.MODEL_FAST }}
+      MODEL_MAIN: ${{ vars.MODEL_MAIN }}
+      MODEL_REASONING: ${{ vars.MODEL_REASONING }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Restore checkpoint
+        if: ${{ !inputs.initialize }}
+        run: python cloud_checkpoint.py fetch runtime
+      - name: Initialize first deployment
+        if: ${{ inputs.initialize }}
+        run: python cloud_checkpoint.py initialize cloud-seed.zip runtime
+      - name: Run preparation and isolated Mock AI
+        env:
+          INITIALIZE: ${{ inputs.initialize }}
+        run: |
+          if [ "$INITIALIZE" = "true" ]; then
+            python cloud_once.py --root runtime --initialize
+          else
+            python cloud_once.py --root runtime
+          fi
+      - name: Pack verified state
+        run: python cloud_checkpoint.py pack runtime state.zip
+      - name: Preserve state
+        uses: actions/upload-artifact@v4
+        with:
+          name: content-state
+          path: state.zip
+          retention-days: 7
+          if-no-files-found: error
+      - name: Failure summary
+        if: failure()
+        run: echo 'Content OS failed. Previous successful checkpoint is retained. Do not re-initialize; inspect this run.' >> "$GITHUB_STEP_SUMMARY"
