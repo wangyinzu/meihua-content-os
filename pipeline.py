@@ -15,6 +15,7 @@ DEFAULT = {'horizon_days': 14, 'timezone_offset_minutes': 480, 'weekdays': list(
            'test_schedule': True, 'autonomy': 'human_approval', 'auto_low_risk_mock': True,
            'retry_limit': 3, 'retry_seconds': 60, 'lease_seconds': 120,
            'tick_seconds': 60, 'backup_hours': 24, 'snapshot_grace_hours': 3,
+           'human_last_mile': True,
            'minimum_strategy_samples': 8, 'strategy_max_delta': 0.1}
 
 SCHEMA = '''
@@ -253,7 +254,11 @@ class Runtime(OS):
             if r['status'] not in ('ready_for_mock','ready_to_publish'): raise ValueError('审核未通过：'+r['status'])
             env=self.environment; account=self.account(platform)['handle']
             key=digest([env,account,cid,platform])
-            cur=self.db.execute('INSERT INTO publish_jobs(content_id,platform,account,version,binding,environment,state,due_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)',(cid,platform,account,r['version'],r['binding'],env,'scheduled',iso(due),key))
+            # In production without official platform APIs, keep the package in the
+            # human last-mile queue. It is ready for manual posting and must never
+            # enter submitting or pretend to have a platform receipt.
+            state = 'ready_to_publish' if env == 'production' and self.config.get('human_last_mile', True) else 'scheduled'
+            cur=self.db.execute('INSERT INTO publish_jobs(content_id,platform,account,version,binding,environment,state,due_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)',(cid,platform,account,r['version'],r['binding'],env,state,iso(due),key))
             self.event('publish_enqueued',{'id':cur.lastrowid,'environment':env,'due_at':iso(due),'version':r['version']})
             self.db.commit();return cur.lastrowid
         except Exception:self.db.rollback();raise
@@ -274,7 +279,8 @@ class Runtime(OS):
                 if eligible and r['status']=='needs_approval': r=self.approve(q['content_id'],platform,'MOCK_POLICY_APPROVAL_NOT_HUMAN' if self.environment=='mock' else 'AUTHORIZED_LOW_RISK_POLICY')
                 if r['status'] in ('ready_for_mock','ready_to_publish'): self.enqueue(q['content_id'],platform,self.due(q['day'],platform))
                 elif r['status']=='blocked_rights': self.notify('rights:'+project,'blocker','第三方素材仍 blocked_rights：'+project,now)
-        if self.environment=='production': self.notify('pending_integration','blocker','抖音/小红书官方 Adapter 待接入；不阻塞 Mock 开发',now)
+        # Missing official APIs is an expected operating mode: packages remain
+        # ready_to_publish for the operator's final action.
 
     def auto_approval_allowed(self,cid,platform,project):
         if project.get('risk','high')!='low':return False
@@ -293,7 +299,7 @@ class Runtime(OS):
         return False
 
     def state(self, job_id, target, now, error=None, **fields):
-        allowed={'scheduled':{'submitting','cancelled','blocked'},'retry_wait':{'submitting','cancelled','blocked'},'submitting':{'unknown','retry_wait','failed','platform_review','published','rejected'},'unknown':{'unknown','retry_wait','failed','platform_review','published','rejected'},'platform_review':{'unknown','platform_review','published','rejected'},'blocked':set(),'failed':set(),'rejected':set(),'published':set(),'cancelled':set()}
+        allowed={'ready_to_publish':{'scheduled','cancelled','blocked'},'scheduled':{'submitting','cancelled','blocked'},'retry_wait':{'submitting','cancelled','blocked'},'submitting':{'unknown','retry_wait','failed','platform_review','published','rejected'},'unknown':{'unknown','retry_wait','failed','platform_review','published','rejected'},'platform_review':{'unknown','platform_review','published','rejected'},'blocked':set(),'failed':set(),'rejected':set(),'published':set(),'cancelled':set()}
         if not set(fields).issubset({'external_id','permalink','published_at','next_attempt','lease_until','worker'}): raise ValueError('字段无效')
         with self.db:
             job=self.db.execute('SELECT * FROM publish_jobs WHERE id=?',(job_id,)).fetchone()
@@ -341,6 +347,8 @@ class Runtime(OS):
             except Exception as e:self.notify('unknown:'+str(j['id']),'error',str(e),now)
 
     def publish_due(self, now):
+        if self.environment=='production' and self.config.get('human_last_mile', True):
+            return
         if self.environment=='production' and self.config.get('publishing_disabled',True):
             return
         self.clock=now
