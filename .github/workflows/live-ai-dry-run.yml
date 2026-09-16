@@ -37,8 +37,8 @@ jobs:
           MODEL_REASONING: gpt-6-astra
           LIVE_AI_CAP_CONFIRMED: '5'
           AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[],"weekly":[],"monthly":[]}'
-          MAX_AI_CALLS_PER_HOUR: '6'
-          MAX_AI_CALLS_PER_DAY: '8'
+          MAX_AI_CALLS_PER_HOUR: '10'
+          MAX_AI_CALLS_PER_DAY: '30'
         run: python live_ai_dry_run.py
       - name: Preserve non-secret acceptance report
         if: always()
