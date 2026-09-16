@@ -51,6 +51,8 @@ def hydrate(app, asset_ids=None):
 
 
 def public_cycle(root):
+    from cloud_control_gate import admit
+    admit()
     child=init_mock(Path(root)/'public_test',base=root,count=0)
     try:
         from image_policy import migrate,assess

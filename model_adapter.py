@@ -68,6 +68,10 @@ class ResponsesAdapter:
         self.config=settings(app);schema(app)
 
     def _request(self, model, instruction, context, images):
+        from cloud_control_gate import admit
+        try:
+            if os.environ.get('CONTENT_OS_CONTROL_GATE')=='required': admit(ai=True)
+        except RuntimeError as e: raise AIUnavailable(str(e)) from None
         base=os.environ.get('AI_BASE_URL','').rstrip('/')
         parts=urlsplit(base)
         if parts.scheme!='https' or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
