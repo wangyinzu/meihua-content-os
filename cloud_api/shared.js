@@ -1,0 +1,41 @@
+const REPO='wangyinzu/meihua-content-os', BRANCH='control-center-pages';
+export class Fault extends Error {constructor(code,status=503){super(code);this.status=status}}
+const decode=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+export async function authenticate(request,env,fetcher=fetch){
+ if(!env.CF_ACCESS_TEAM_DOMAIN||!env.CF_ACCESS_AUD||!env.GITHUB_CONTROL_TOKEN)throw new Fault('integration_required');
+ const domain=env.CF_ACCESS_TEAM_DOMAIN;
+ if(!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(domain))throw new Fault('invalid_auth_configuration');
+ const jwt=request.headers.get('Cf-Access-Jwt-Assertion');if(!jwt)throw new Fault('login_required',401);
+ try{
+  const parts=jwt.split('.');if(parts.length!==3)throw Error();
+  const header=JSON.parse(new TextDecoder().decode(decode(parts[0]))),p=JSON.parse(new TextDecoder().decode(decode(parts[1])));
+  if(header.alg!=='RS256'||p.iss!=='https://'+domain||!p.sub||!p.email||!Number.isFinite(p.exp)||p.exp<=Date.now()/1000||(p.nbf&&p.nbf>Date.now()/1000)||!(Array.isArray(p.aud)?p.aud:[p.aud]).includes(env.CF_ACCESS_AUD))throw Error();
+  const r=await fetcher('https://'+domain+'/cdn-cgi/access/certs',{signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error();
+  const keys=await r.json(),jwk=keys.keys?.find(k=>k.kid===header.kid);if(!jwk)throw Error();
+  const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+  if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,decode(parts[2]),new TextEncoder().encode(parts[0]+'.'+parts[1])))throw Error();
+  // Access policy restricts allowed identities; require explicit operator email too.
+  if(!env.CONTROL_ALLOWED_EMAIL||p.email.toLowerCase()!==env.CONTROL_ALLOWED_EMAIL.toLowerCase())throw Error();
+  return {sub:p.sub,email:p.email};
+ }catch{throw new Fault('identity_rejected',403)}
+}
+export async function github(env,path,options={},fetcher=fetch){
+ const r=await fetcher(`https://api.github.com/repos/${REPO}/${path}`,{...options,headers:{Authorization:`Bearer ${env.GITHUB_CONTROL_TOKEN}`,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'meihua-control-center'},signal:AbortSignal.timeout(10000)});
+ if(!r.ok)throw new Fault(r.status===409||r.status===422?'state_changed':'github_unavailable',r.status===409||r.status===422?409:503);
+ return r.json();
+}
+export async function file(env,name,fetcher=fetch){const r=await github(env,`contents/${name}?ref=${BRANCH}`,{},fetcher);return {sha:r.sha,value:JSON.parse(new TextDecoder().decode(decode(r.content.replace(/\s/g,''))))}}
+export function validateControl(c){if(c.version!==1||['paused','ai_enabled','publishing_disabled'].some(k=>typeof c[k]!=='boolean')||c.publishing_disabled!==true)throw new Fault('control_invalid');return c}
+export function change(c,body,actor,now=Date.now()){
+ validateControl(c);
+ if(body.confirmed!==true||!['pause','resume','ai_off','ai_on'].includes(body.action)||!/^[-a-zA-Z0-9]{16,80}$/.test(body.request_id||''))throw new Fault('invalid_control',400);
+ const old=c.receipts||[];const prev=old.find(r=>r.id===body.request_id);
+ if(prev){if(prev.action!==body.action||prev.actor!==actor.sub)throw new Fault('request_conflict',409);return {value:c,reused:true}}
+ if(c.changed_at&&now-Date.parse(c.changed_at)<5000)throw new Fault('control_rate_limited',429);
+ const next={...c,changed_at:new Date(now).toISOString()};
+ if(body.action==='pause'||body.action==='resume')next.paused=body.action==='pause';else next.ai_enabled=body.action==='ai_on';
+ next.receipts=[...old,{id:body.request_id,action:body.action,actor:actor.sub,at:next.changed_at,before:{paused:c.paused,ai_enabled:c.ai_enabled},after:{paused:next.paused,ai_enabled:next.ai_enabled}}].slice(-100);
+ return {value:next,reused:false};
+}
+export const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Vary':'Cookie, Cf-Access-Jwt-Assertion'}});
+export const failure=e=>reply({error:e instanceof Fault?e.message:'service_unavailable'},e instanceof Fault?e.status:503);

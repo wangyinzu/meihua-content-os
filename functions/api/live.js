@@ -1,0 +1,16 @@
+import {authenticate,file,github,validateControl,reply,failure} from '../../cloud_api/shared.js';
+export async function onRequestGet({request,env}){try{
+ await authenticate(request,env);
+ const [view,control,runs]=await Promise.all([file(env,'cockpit-view.json'),file(env,'control-plane.json'),github(env,'actions/runs?per_page=10')]);
+ const c=validateControl(control.value),state=view.value;
+ state.origin={...state.origin,writable:true,kind:'cloud_live',label:'云端最新持久化记录',checked_at:new Date().toISOString()};
+ state.paused=c.paused;state.controls={...state.controls,ai_enabled:c.ai_enabled,publishing_disabled:true};
+ state.control_version=control.sha;state.integration_ready=true;
+ state.cloud_runs=runs.workflow_runs.filter(r=>r.name!=='Control Center read projection').map(r=>({id:r.id,name:r.name,status:r.status,conclusion:r.conclusion,started_at:r.run_started_at,updated_at:r.updated_at,url:r.html_url}));
+ const running=state.cloud_runs.find(r=>r.status==='in_progress');
+ state.active_steps=[];
+ if(running){const jobs=await github(env,`actions/runs/${running.id}/jobs?per_page=10`);state.active_steps=jobs.jobs.flatMap(j=>(j.steps||[]).map(s=>({name:s.name,status:s.status,conclusion:s.conclusion,started_at:s.started_at,completed_at:s.completed_at})));}
+ state.status=c.paused?'Paused':running?'Working':state.error?'Degraded':'Online';
+ state.runner={online_verified:Boolean(running),mode:'ephemeral_actions',last_runs:state.cloud_runs};
+ return reply(state);
+ }catch(e){return failure(e)}}
