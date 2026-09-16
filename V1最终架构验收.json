@@ -1,0 +1,51 @@
+{
+  "architecture_status": "Content OS V1 Architecture Complete",
+  "source_commit": "6cf55e6a1eec15b4c98ab8d2a31e2a209b9ba3c8",
+  "workflow_commit": "525502b3a2a516d543ed4338903806648f0f15f3",
+  "first_cloud_run": "https://github.com/wangyinzu/meihua-content-os/actions/runs/35070375723",
+  "second_cloud_run": "https://github.com/wangyinzu/meihua-content-os/actions/runs/35070707787",
+  "local_tests": {
+    "count": 129,
+    "result": "passed",
+    "seconds": 65.248
+  },
+  "cloud_tests": {
+    "count": 129,
+    "result": "passed",
+    "seconds": 19.167
+  },
+  "cloud_public_download": {
+    "project": "villa-dr",
+    "images": 3,
+    "pixels": [
+      [
+        3440,
+        2293
+      ],
+      [
+        3440,
+        2293
+      ],
+      [
+        3440,
+        2293
+      ]
+    ],
+    "download_bytes": 33215932,
+    "source": "https://jumaarchitects.be/en/projects/villa-dr"
+  },
+  "queue_days": 14,
+  "review_status": {
+    "douyin": "needs_approval",
+    "xiaohongshu": "needs_approval"
+  },
+  "durable_data_branch": "content-os-data",
+  "first_data_commit": "042d9e4fc447f24170e5f33aaef9eee640b7a7a9",
+  "artifact_retention_days": 3,
+  "real_ai_calls": 0,
+  "real_publications": 0,
+  "formal_learning_status": "insufficient_data",
+  "cross_run_restore": "durable_branch_verified",
+  "second_cloud_worker_seconds": 44,
+  "features_frozen": true
+}
