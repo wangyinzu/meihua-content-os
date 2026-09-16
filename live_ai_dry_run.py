@@ -4,7 +4,7 @@ import os
 import shutil
 from pathlib import Path
 from datetime import datetime,timezone
-from content_os import dump,utcnow
+from content_os import dump,utcnow,digest
 from pipeline import Runtime
 from model_adapter import ResponsesAdapter,schema,usage
 from ai_decision import context,run
@@ -22,6 +22,24 @@ Use only the supplied verified facts and visible eligible assets. Existing templ
 make all image-count statements match the actual selected asset IDs. Keep attribution and source_url unchanged.
 If selected_project is null, platforms must be an empty object, not per-platform null placeholders.
 Review draft quality and evidence independently; do not require publication approval before preparing its own draft.'''
+
+
+def apply_verified_review_edits(result):
+    """Exact editorial edits requested by review cbf529; no model regeneration."""
+    substitutions={'浅色石质台面':'浅色台面','浅色石材':'浅色表面',
+                   '浅色砖面':'浅色砌筑肌理','工作区域':'窗边桌面区域'}
+    def edit(value):
+        if isinstance(value,str):
+            for before,after in substitutions.items():value=value.replace(before,after)
+            return value
+        if isinstance(value,list):return [edit(x) for x in value]
+        if isinstance(value,dict):return {k:edit(v) for k,v in value.items()}
+        return value
+    revised=edit(result)
+    for pl in ('douyin','xiaohongshu'):
+        for key in ('asset_ids','cover_asset','fact_ids','source_url','attribution','hashtags','rule_version'):
+            assert revised['platforms'][pl][key]==result['platforms'][pl][key]
+    return revised
 
 
 class PreparationRuntime(Runtime):
@@ -91,10 +109,12 @@ def execute(root):
         budget_resume=os.environ.get('LIVE_AI_RESUME_BUDGET_10')=='1'
         preparation_fix=budget_resume and os.environ.get('LIVE_AI_PREPARATION_FIX')=='1'
         review_only=preparation_fix and os.environ.get('LIVE_AI_REVIEW_ONLY')=='1'
+        review_edits=review_only and os.environ.get('LIVE_AI_REVIEW_EDITS')=='1'
         authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1' or sse_retry or budget_resume
         retry_marker='budget_10_resume_attempted' if budget_resume else ('sse_input_fix_attempted' if sse_retry else 'json_input_fix_attempted')
         if preparation_fix:retry_marker='budget_10_preparation_fix_attempted'
         if review_only:retry_marker='frequency_review_only_attempted'
+        if review_edits:retry_marker='independent_review_edits_attempted'
         if app.db.execute('SELECT 1 FROM ai_calls').fetchone() and not authorized_retry:raise ValueError('dry_run_already_attempted_manual_review_required')
         if authorized_retry:
             if app.setting(retry_marker):raise ValueError('json_input_fix_already_attempted')
@@ -120,7 +140,16 @@ def execute(root):
                     if task in ('editor','review'):
                         args=list(args)
                         args[3]=preparation_instruction(task,args[3])
-                    return super().call(task,*args,**kwargs)
+                    if review_edits and task=='review':
+                        args[3]+=''' Review the revised private draft, not permission to publish. Independently check every remaining material or functional claim. The exact earlier reviewer-requested edits were applied; do not assume they are sufficient.
+For this needs_approval preparation stage, issues contains preparation-blocking errors: unsupported facts, explicit duplicates against available history, banned sources, privacy, brand or image-text errors.
+Report missing full-account historical image fingerprints, publication rights, human approval and platform integration separately as publication_limits; these remain unresolved publication prerequisites, never satisfied or waived. Missing analytics means insufficient_data, never a proven strategy. Do not claim complete historical deduplication. Set approved true only if no preparation-blocking errors remain; otherwise false.'''
+                    value,ids=super().call(task,*args,**kwargs)
+                    if review_edits and task=='editor':
+                        revised=apply_verified_review_edits(value)
+                        with self.app.db:self.app.event('review_requested_editorial_edits',{'source_review_call':'cbf5293247ca46d9949eb51d9acd876c','original_hash':digest(value),'revised_hash':digest(revised),'original':value,'revised':revised,'model_regenerated':False})
+                        value=revised
+                    return value,ids
             adapter=ResumeAdapter(app)
             with app.db:app.event('temporary_dry_run_budget',{'total_cap':10,'prior_cap':5,'publishing_enabled':False})
 
@@ -130,11 +159,14 @@ def execute(root):
         if budget_resume:report['dry_run_total_cap_usd']=10
         scope=('authorized-budget-10-preparation' if preparation_fix else 'authorized-budget-10') if budget_resume else None
         if review_only:scope='authorized-review-frequency'
+        if review_edits:scope='authorized-review-edits'
         daily=run(app,now,adapter=adapter,retry=authorized_retry and not budget_resume,resume_scope=scope);report['daily']=daily
         if daily['state']!='completed':return report
         decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(daily['decision_id'],)).fetchone()
         result=json.loads(decision[0]);report['decision']=result
-        if not result.get('selected_project') or not result.get('independent_review',{}).get('approved'):return report
+        if not result.get('selected_project') or not result.get('independent_review',{}).get('approved') or result.get('independent_review',{}).get('issues'):
+            report.update(status='blocked',reason='independent_review_not_passed')
+            return report
         report['strategy_analysis']={'state':'insufficient_data','reason':'no_real_published_performance'} if budget_resume else run(app,now,task='weekly')
         cid='MH-'+result['selected_project'].upper()
         report['review']={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}

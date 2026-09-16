@@ -8,6 +8,23 @@ from upstream_errors import SupplierUpstreamError
 
 
 class BudgetResumeTests(UpstreamTests):
+    def test_review_edits_preserve_original_assets_and_evidence(self):
+        from live_ai_dry_run import apply_verified_review_edits
+        import copy
+        draft={'title':'浅色砖面 X 暖光入室','body':'浅色石材与浅色石质台面',
+               'asset_ids':['a','b','c'],'cover_asset':'a','fact_ids':['fact'],
+               'source_url':'https://example.invalid','attribution':'source',
+               'hashtags':['a'],'rule_version':'v1'}
+        value={'selected_project':'villa-dr','platforms':{p:copy.deepcopy(draft) for p in ('douyin','xiaohongshu')},
+               'visual_analysis':{'text':'工作区域'}}
+        before=copy.deepcopy(value);revised=apply_verified_review_edits(value)
+        self.assertEqual(value,before)
+        self.assertEqual(revised['platforms']['douyin']['title'],'浅色砌筑肌理 X 暖光入室')
+        self.assertEqual(revised['platforms']['douyin']['body'],'浅色表面与浅色台面')
+        self.assertEqual(revised['visual_analysis']['text'],'窗边桌面区域')
+        for pl in ('douyin','xiaohongshu'):
+            self.assertEqual({k:v for k,v in revised['platforms'][pl].items() if k not in ('title','body')},
+                             {k:v for k,v in value['platforms'][pl].items() if k not in ('title','body')})
     def test_formal_default_frequency_limits(self):
         ResponsesAdapter(self.app)
         p={'now':datetime(2026,9,16,10,tzinfo=timezone.utc),'estimated_cost':.5}
