@@ -1,2 +1,2 @@
-import {authenticate,failure} from '../../cloud_api/shared.js';
-export async function onRequestGet({request,env}){try{await authenticate(request,env);return Response.redirect(new URL('/#system',request.url),303)}catch(e){return failure(e)}}
+import {authenticate} from '../../cloud_api/shared.js';
+export async function onRequestGet({request,env}){try{await authenticate(request,env);return Response.redirect(new URL('/#system',request.url),303)}catch{return new Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>云端连接</title><body style="background:#f7f6f2;color:#272a26;font:18px/1.8 system-ui;max-width:640px;margin:12vh auto;padding:24px"><h1>云端连接尚未就绪</h1><p>登录保护或服务端凭据尚未完成配置，或者当前身份没有访问权限。系统控制保持关闭。</p><a href="/#system">返回控制中心</a></body></html>',{status:503,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}})}}

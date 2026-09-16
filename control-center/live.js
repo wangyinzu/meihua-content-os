@@ -20,3 +20,5 @@ function cloudConfirm(action){const name={pause:'暂停云端任务',resume:'恢
 // Only visible, authenticated pages poll; 90 seconds, no background AI or task dispatch.
 setInterval(()=>{if(cloudActive&&!document.hidden&&!$('#detail').open)loadCloud()},90000);
 setTimeout(()=>loadCloud(),1200);
+const baseRender=render;
+render=()=>{baseRender();if(cloudActive){const n=document.querySelector('.source-note');if(n)n.textContent=`云端记录截至 ${time(data.origin.as_of)} · 最近连接 ${time(data.origin.checked_at)} · 可见页面每 90 秒检查；业务数据在任务持久化后更新。`;}};
