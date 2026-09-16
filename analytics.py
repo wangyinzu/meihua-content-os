@@ -11,6 +11,7 @@ METRICS=('exposure','views','likes','saves','comments','shares','follows')
 
 def save_snapshot(app,job,window,data,collected_at):
     if window not in WINDOWS:raise ValueError('未知快照窗口')
+    if job['environment']!=app.environment:raise ValueError('跨环境快照禁止写入')
     expected='mock' if job['environment']=='mock' else 'official'
     if data.get('source')!=expected:raise ValueError('真实/模拟数据源禁止混入')
     for key in METRICS:
@@ -23,6 +24,8 @@ def save_snapshot(app,job,window,data,collected_at):
     with app.db:
         app.db.execute('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?)',(job['id'],window,iso(due),iso(collected_at),dump(data),quality))
         app.event('analytics_snapshot',{'job_id':job['id'],'window':window,'quality':quality,'source':expected,'at':iso(collected_at)})
+    from learning import sync
+    sync(app)
 
 
 def collect(app,now):
@@ -42,6 +45,7 @@ def analyze(app,now,apply_mock=True):
     samples=[]
     for r in rows:
         metrics=json.loads(r['data'])
+        if r['environment']!=app.environment or metrics.get('source')!=('official' if app.environment=='production' else 'mock'):continue
         h=app.db.execute('SELECT data FROM history WHERE id=?',('runtime-'+str(r['job_id']),)).fetchone()
         if not h:continue
         history=json.loads(h['data'])

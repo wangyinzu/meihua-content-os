@@ -204,6 +204,10 @@ class OS:
         if not d.get('source_url') or '效果图' not in d.get('attribution', ''):
             block('facts', '缺少来源或效果图说明')
         facts = {r['id']: r['data'] for r in ev['facts']}
+        participation=any(f.get('verified') is True and f.get('source') and f.get('kind')=='company_participation'
+            and f.get('company')=='美华建设' and f.get('role') in ('design','construction','contractor') for f in facts.values())
+        if not participation and re.search(r'(美华(?:建设)?|我司|本公司|我们|本团队).{0,18}(设计|承建|施工|打造|参与|作品|项目|案例)|由.{0,8}美华',text):
+            block('facts','缺少 Fact Registry 公司参与依据，禁止把第三方项目描述成美华建设业绩')
         if not d.get('fact_ids') or any(fid not in facts or not facts[fid].get('verified') or not facts[fid].get('source') for fid in d.get('fact_ids', [])):
             block('facts', '事实白名单证据缺失')
         # Arbitrary prose is never green-lit by regex alone. Only reviewed, evidence-bound templates.

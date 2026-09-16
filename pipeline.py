@@ -49,6 +49,8 @@ class Runtime(OS):
         self.environment = self.setting('environment') or 'production'
         self.adapter_cache = {}
         self.clock = None
+        from learning import schema as learning_schema
+        learning_schema(self)
 
     def reload_config(self):
         self.config = DEFAULT | json.loads(self.config_path.read_text(encoding='utf-8'))
@@ -102,13 +104,15 @@ class Runtime(OS):
     def review(self, cid, platform, persist=True, today=None, ignore_job=False):
         r = super().review(cid, platform, False, today or (self.clock.date() if self.clock else None), ignore_job)
         fixture = self.fixture(cid, platform)
-        if fixture:
+        public_test = self.public_test(cid, platform)
+        if fixture or public_test:
             # Simulation eligibility is NOT a rights grant and is never ready_to_publish.
             r['hard_blocks'] = [x for x in r['hard_blocks'] if x['code'] not in ('rights', 'platform', 'history')]
-            r['rights_result'] = 'simulation_only_not_a_license'
+            r['rights_result'] = 'public_research_test_not_a_license' if public_test else 'simulation_only_not_a_license'
+            if public_test:r['warnings'].append('公开素材仅用于内部 Mock 研究；未判断转载授权，禁止真实发布')
         else:
             r['rights_result'] = 'blocked_rights' if any(x['code'] == 'rights' for x in r['hard_blocks']) else 'evidence_checked'
-        if not fixture and not self.integration_ready(platform):
+        if not (fixture or public_test) and not self.integration_ready(platform):
             r['hard_blocks'].append({'code': 'integration', 'detail': 'pending_integration：真实官方连接与权限未接入'})
         content=self.db.execute('SELECT project_id FROM contents WHERE id=?',(cid,)).fetchone()
         project=next(p['data'] for p in self.rows('projects') if p['id']==content['project_id'])
@@ -120,6 +124,12 @@ class Runtime(OS):
         # Near duplicates are conservative review blocks, not automatic copyright findings.
         ids = self.latest(cid, platform)['data']['asset_ids']
         selected = [a['data'] for a in self.rows('assets') if a['id'] in ids]
+        from public_assets import canonical
+        restrictions=self.setting('source_restrictions') or {}
+        if (canonical(project.get('source','')) in restrictions or
+            any(a.get('usage_restriction') in ('explicit_prohibition','paid_license_required','takedown') or
+                canonical(a.get('source_page',a.get('source_url',''))) in restrictions for a in selected)):
+            r['hard_blocks'].append({'code':'source_restriction','detail':'来源明确限制使用或收到删除要求'})
         for h in self.rows('history'):
             if h['platform'] != platform: continue
             for a in selected:
@@ -133,12 +143,19 @@ class Runtime(OS):
                 r['hard_blocks'].append({'code':'ai_review','detail':'缺少与当前稿件及事实对应的真实AI独立审核'})
                 codes.add('ai_review')
         r['status'] = ('blocked_rights' if 'rights' in codes else 'blocked' if codes-{'approval'} else
-                       'needs_approval' if codes else 'ready_for_mock' if fixture else 'ready_to_publish')
+                       'needs_approval' if codes else 'ready_for_mock' if fixture or public_test else 'ready_to_publish')
         if persist:
             with self.db:
                 self.db.execute('INSERT INTO reviews(content_id,platform,version,data,created_at) VALUES(?,?,?,?,?)', (cid, platform, r['version'], dump(r), utcnow()))
                 self.event('runtime_review', r)
         return r
+
+    def public_test(self, cid, platform):
+        if self.environment!='mock' or self.config.get('public_source_test_mode') is not True:return False
+        d=self.latest(cid,platform)['data'];ids=d.get('asset_ids',[])
+        assets={a['id']:a['data'] for a in self.rows('assets')}
+        return bool(ids) and all(a in assets and assets[a].get('public_status')=='public_source'
+            and assets[a].get('source_url','').startswith('https://') for a in ids)
 
     def notify(self, key, severity, message, now=None):
         now = iso(now or datetime.now(timezone.utc))
@@ -178,7 +195,10 @@ class Runtime(OS):
             with self.db:
                 self.db.execute('UPDATE projects SET data=? WHERE id=?', (dump(p), project_id))
                 self.event('templates_composed', {'project_id': project_id, 'basis': 'verified_observations'})
-        return super().generate(project_id)
+        cid=super().generate(project_id)
+        if cid and self.environment=='mock' and p.get('public_collection'):
+            for platform,payload in p['template'].items():self.add_revision(cid,platform,payload)
+        return cid
 
     def plan(self, start=None, horizon=None):
         tz = timezone(timedelta(minutes=self.config['timezone_offset_minutes']))
@@ -256,7 +276,7 @@ class Runtime(OS):
         if project.get('risk','high')!='low':return False
         mode=self.config['autonomy']
         if self.environment=='mock':
-            return self.fixture(cid,platform) and self.config['auto_low_risk_mock'] and mode in ('low_risk_mock','exception_only_mock')
+            return (self.fixture(cid,platform) or self.public_test(cid,platform)) and self.config['auto_low_risk_mock'] and mode in ('low_risk_mock','exception_only_mock')
         policy=self.setting('autonomy_authorization') or {}
         if not self.integration_ready(platform) or not policy.get('evidence') or not policy.get('verified_by'):return False
         if mode=='exception_only':
@@ -293,6 +313,9 @@ class Runtime(OS):
             if data:self.db.execute('INSERT OR IGNORE INTO history VALUES(?,?,?)',('runtime-'+str(job['id']),job['platform'],dump(data)))
             self.state(job['id'],receipt.state,now,external_id=receipt.external_id,permalink=receipt.url,published_at=receipt.published_at,lease_until=None,worker=None)
         if receipt.state=='rejected': self.notify('rejected:'+str(job['id']),'error','平台拒绝任务 '+str(job['id']),now)
+        if receipt.state=='published':
+            from learning import sync
+            sync(self)
 
     def retry(self, job, now, error):
         current=self.db.execute('SELECT * FROM publish_jobs WHERE id=?',(job['id'],)).fetchone()

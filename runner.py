@@ -23,6 +23,9 @@ def tick(app,now=None,make_backup=True):
         with app.db:
             run=app.db.execute('INSERT INTO runtime_runs(started_at,status,environment,integration_verified) VALUES(?,?,?,?)',(utcnow(),'running',app.environment,int(all(app.integration_ready(p) for p in ('douyin','xiaohongshu'))))).lastrowid
         if not app.setting('paused'):
+            if app.environment=='mock' and app.config.get('public_collection',{}).get('enabled'):
+                from public_assets import collect as collect_public
+                collect_public(app)
             index_assets(app)
             if app.config.get('ai_enabled'):
                 from ai_decision import scheduled
@@ -31,6 +34,8 @@ def tick(app,now=None,make_backup=True):
             app.publish_due(now)
             collect(app,now)
             analyze(app,now)
+            from learning import review_all
+            review_all(app)
             from maintenance import weekly
             weekly(app,now)
         if make_backup:

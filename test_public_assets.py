@@ -1,0 +1,72 @@
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from fixtures import init_mock
+from public_assets import DEFAULT,Page,discover,ingest,public_url
+from content_os import dump
+from ai_decision import context,run
+
+
+class PublicAssetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.app=init_mock(Path(self.tmp.name)/'mock',count=0)
+        self.app.config['public_source_test_mode']=True
+    def tearDown(self):self.app.close();self.tmp.cleanup()
+    def test_public_research_continues_without_fake_license(self):
+        cid=self.app.generate('villa-dr')
+        r=self.app.review(cid,'douyin',False)
+        self.assertNotIn('rights',{x['code'] for x in r['hard_blocks']})
+        self.assertEqual(r['rights_result'],'public_research_test_not_a_license')
+        self.assertFalse(any(x['data']['status']=='authorized' for x in self.app.rows('licenses')))
+        self.assertIn('villa-dr',[x['id'] for x in context(self.app)['eligible_projects']])
+    def test_mock_flag_cannot_unlock_production(self):
+        cid=self.app.generate('villa-dr');self.app.environment='production'
+        self.assertEqual(self.app.review(cid,'douyin',False)['status'],'blocked_rights')
+    def test_company_claim_stays_blocked_even_if_template_matches(self):
+        cid=self.app.generate('villa-dr');d=self.app.latest(cid,'douyin')['data']
+        d['body']='美华建设承建本项目。'
+        self.app.add_revision(cid,'douyin',d)
+        p=next(x['data'] for x in self.app.rows('projects') if x['id']=='villa-dr')
+        p['template']['douyin']=d
+        with self.app.db:self.app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(p),'villa-dr'))
+        self.assertIn('facts',{b['code'] for b in self.app.review(cid,'douyin',False)['hard_blocks']})
+    def test_private_asset_never_bypassed(self):
+        cid=self.app.generate('villa-dr');aid=self.app.latest(cid,'douyin')['data']['asset_ids'][0]
+        a=next(x['data'] for x in self.app.rows('assets') if x['id']==aid);a['public_status']='private'
+        with self.app.db:self.app.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(a),aid))
+        self.assertIn('privacy',{b['code'] for b in self.app.review(cid,'douyin',False)['hard_blocks']})
+    def test_internal_targets_rejected(self):
+        for url in ['file:///etc/passwd','http://example.com','https://user:pass@example.com']:
+            with self.assertRaises(ValueError):public_url(url)
+        with patch('socket.getaddrinfo',return_value=[(None,None,None,None,('127.0.0.1',443))]):
+            with self.assertRaises(ValueError):public_url('https://example.com')
+    def test_discovery_download_original_bytes_and_dedupe(self):
+        stream=io.BytesIO();Image.new('RGB',(2000,1400),'tan').save(stream,format='JPEG');original=stream.getvalue()
+        class Client:
+            bytes=0
+            def get(self,url,limit=0):
+                if url.endswith('photo.jpg'):return url,'image/jpeg',original
+                return url,'text/html',b'<h1>Example villa</h1><a href="/projects/example">Project</a><picture><source srcset="photo.jpg 2000w"><img src="photo.jpg"></picture>'
+        client=Client();url='https://example.com/projects/example'
+        self.assertEqual(discover(client,'https://example.com/',2),[url])
+        result=ingest(self.app,client,url,DEFAULT)
+        self.assertEqual(result['images'],1)
+        asset=next(x for x in self.app.rows('assets') if x['project_id']==result['project_id'])
+        self.assertEqual((self.app.root/asset['data']['path']).read_bytes(),original)
+        self.assertEqual(ingest(self.app,client,url,DEFAULT)['status'],'duplicate_project')
+        cid=self.app.generate(result['project_id'])
+        self.assertNotEqual(self.app.latest(cid,'douyin')['data']['body'],self.app.latest(cid,'xiaohongshu')['data']['body'])
+        self.assertIn(result['project_id'],[p['id'] for p in context(self.app)['eligible_projects']])
+    def test_mock_ai_runs_without_key(self):
+        result=run(self.app)
+        self.assertEqual(result['state'],'completed')
+        row=self.app.db.execute('SELECT result FROM ai_decisions WHERE task="daily"').fetchone()
+        result=json.loads(row[0]);self.assertIsNotNone(result['selected_project'])
+        self.assertEqual(set(result['platforms']),{'douyin','xiaohongshu'})
+
+
+if __name__=='__main__':unittest.main()

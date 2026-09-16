@@ -1,0 +1,279 @@
+"""Bounded public-page discovery and unchanged image downloads, Mock only."""
+import argparse
+import hashlib
+import io
+import ipaddress
+import json
+import re
+import socket
+import time
+import urllib.error
+import urllib.request
+import urllib.robotparser
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit, urlunsplit
+from PIL import Image
+from content_os import dump, utcnow
+from fixtures import dhash
+
+AGENT = 'MeihuaContentOS-Research/1.0'
+DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com'],
+           'projects_per_run': 2, 'pages_per_source': 2, 'images_per_project': 8,
+           'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
+
+RESTRICTIONS = re.compile(r'禁止转载|不得转载|禁止商业使用|不得用于商业|付费授权|未经.{0,12}许可.{0,12}(?:不得|禁止)|'
+    r'no\s+(?:reproduction|republication|commercial use)|(?:reproduction|commercial use|republication).{0,60}(?:prohibited|not permitted)|'
+    r'not\s+(?:be\s+)?(?:reproduced|republished).{0,70}(?:permission|consent)|paid\s+licen[cs]e|licen[cs](?:e|ing)\s+fee', re.I)
+
+
+def restrict_source(app, source, reason, evidence):
+    if reason not in ('explicit_prohibition','paid_license_required','takedown') or not evidence:
+        raise ValueError('restriction_evidence_required')
+    blocked=app.setting('source_restrictions') or {}
+    blocked[canonical(source)]={'reason':reason,'evidence':evidence,'at':utcnow()}
+    with app.db:
+        app.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('source_restrictions',dump(blocked)))
+        app.event('source_restricted',{'source':source,'reason':reason})
+
+
+class HTMLSourceAdapter:
+    """Each site may replace discovery/parsing without changing storage or gates."""
+    def discover(self,client,url,limit):return discover(client,url,limit)
+    def parse(self,url,html):return Page(url,html)
+
+
+SOURCE_ADAPTERS = {'generic': HTMLSourceAdapter(), 'jumaarchitects.be': HTMLSourceAdapter(),
+                   'www.archdaily.com': HTMLSourceAdapter(), 'www.dezeen.com': HTMLSourceAdapter()}
+
+
+def source_adapter(url):return SOURCE_ADAPTERS.get(urlsplit(url).hostname,SOURCE_ADAPTERS['generic'])
+
+
+def public_url(url):
+    u = urlsplit(url)
+    if u.scheme != 'https' or not u.hostname or u.username or u.password or u.port not in (None,443):
+        raise ValueError('public_https_only')
+    ips = {r[4][0] for r in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)}
+    if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
+        raise ValueError('non_public_address')
+    return urlunsplit((u.scheme,u.netloc,u.path or '/',u.query,''))
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+
+class PublicClient:
+    def __init__(self, budget=60*1024**2):
+        self.opener=urllib.request.build_opener(NoRedirect())
+        self.robots={};self.bytes=0;self.budget=budget;self.requests=0;self.last={}
+
+    def raw(self,url,limit):
+        for _ in range(4):
+            url=public_url(url)
+            host=urlsplit(url).netloc
+            delay=.3-(time.monotonic()-self.last.get(host,0))
+            if delay>0:time.sleep(delay)
+            if self.requests>=90:raise ValueError('request_budget_exhausted')
+            self.requests+=1;self.last[host]=time.monotonic()
+            try:
+                response=self.opener.open(urllib.request.Request(url,headers={'User-Agent':AGENT,'Accept-Encoding':'identity'}),timeout=12)
+            except urllib.error.HTTPError as e:
+                if e.code in (301,302,303,307,308):
+                    redirected=urljoin(url,e.headers.get('Location',''))
+                    if urlsplit(redirected).netloc!=host:raise ValueError('cross_origin_redirect')
+                    robot=self.robots.get('https://'+host)
+                    if robot and not robot.can_fetch(AGENT,redirected):raise ValueError('robots_disallow_redirect')
+                    url=redirected;continue
+                raise
+            with response:
+                size=min(limit,self.budget-self.bytes)
+                if size<=0:raise ValueError('download_budget_exhausted')
+                data=response.read(size+1);self.bytes+=len(data)
+                if len(data)>size:raise ValueError('download_size_exceeded')
+                return url,response.headers.get_content_type(),data
+        raise ValueError('too_many_redirects')
+
+    def get(self,url,limit=2_000_000):
+        url=public_url(url);u=urlsplit(url);origin=f'{u.scheme}://{u.netloc}'
+        if origin not in self.robots:
+            robot=urllib.robotparser.RobotFileParser()
+            try:
+                _,_,data=self.raw(origin+'/robots.txt',200_000)
+                robot.parse(data.decode('utf-8','replace').splitlines())
+            except urllib.error.HTTPError as e:
+                if e.code!=404:raise ValueError('robots_unavailable') from None
+                robot.parse([])
+            self.robots[origin]=robot
+        if not self.robots[origin].can_fetch(AGENT,url):raise ValueError('robots_disallow')
+        # Redirect targets must independently pass robots and public-address checks.
+        return self.raw_checked(url,limit)
+
+    def raw_checked(self,url,limit):
+        # raw() validates every redirect address; refuse cross-origin redirects for this collector.
+        final,kind,data=self.raw(url,limit)
+        if urlsplit(final).netloc!=urlsplit(url).netloc:
+            raise ValueError('cross_origin_redirect_requires_direct_source')
+        if not self.robots[f'https://{urlsplit(url).netloc}'].can_fetch(AGENT,final):
+            raise ValueError('robots_disallow_redirect')
+        return final,kind,data
+
+
+class Page(HTMLParser):
+    def __init__(self,url,html):
+        super().__init__(convert_charrefs=True)
+        self.url=url;self.links=[];self.images=[];self.title=[];self.h1=[];self.capture=None;self.text=[]
+        self.feed(html)
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag in ('title','h1'):self.capture=tag
+        if tag=='a' and a.get('href'):
+            link=urljoin(self.url,a['href']);self.links.append(link)
+            if re.search(r'\.(jpg|jpeg|png|webp)(\?|$)',link,re.I):self.images.append(link)
+        if tag in ('img','source'):
+            for k in ('src','data-src','data-original','data-lazy-src'):
+                if a.get(k):self.images.append(urljoin(self.url,a[k]))
+            for k in ('srcset','data-srcset'):
+                for part in a.get(k,'').split(','):
+                    if part.strip():self.images.append(urljoin(self.url,part.strip().split()[0]))
+        if tag=='meta' and a.get('property')=='og:image' and a.get('content'):
+            self.images.append(urljoin(self.url,a['content']))
+    def handle_endtag(self,tag):
+        if tag==self.capture:self.capture=None
+    def handle_data(self,data):
+        self.text.append(data)
+        if self.capture=='title':self.title.append(data)
+        elif self.capture=='h1':self.h1.append(data)
+    @property
+    def label(self):return re.sub(r'\s+',' ',' '.join(self.h1 or self.title)).strip()[:160]
+
+
+def canonical(url):
+    u=urlsplit(url);return urlunsplit((u.scheme,u.netloc,u.path.rstrip('/'),'',''))
+
+
+def discover(client,url,limit):
+    final,kind,raw=client.get(url)
+    if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
+    page=Page(final,raw.decode('utf-8','replace'))
+    links=[]
+    for link in page.links:
+        u=urlsplit(link)
+        if u.netloc!=urlsplit(final).netloc or '/filter/' in u.path:continue
+        if re.search(r'/(projects?|works?)/[^/]+/?$|/\d{6,}/|/20\d\d/\d\d/\d\d/',u.path):
+            c=canonical(link)
+            if c not in links:links.append(c)
+    if not links and page.images:links=[canonical(final)]
+    return links[:limit]
+
+
+def ingest(app,client,url,config):
+    if app.environment!='mock':raise ValueError('public_collection_test_only')
+    source=canonical(url)
+    if source in (app.setting('source_restrictions') or {}):return {'status':'restricted_source','source':source}
+    final,kind,raw=client.get(url)
+    if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
+    page=source_adapter(final).parse(final,raw.decode('utf-8','replace'))
+    restriction=RESTRICTIONS.search(' '.join(page.text))
+    if restriction:
+        restrict_source(app,source,'explicit_prohibition',restriction.group(0))
+        return {'status':'restricted_source','source':source}
+    for row in app.rows('projects'):
+        if canonical(row['data'].get('source',''))==source and row['data'].get('public_collection'):
+            return {'status':'duplicate_project','project_id':row['id']}
+    if not page.label:raise ValueError('missing_page_title')
+    pid='web-'+hashlib.sha256(source.encode()).hexdigest()[:12]
+    # Existing research such as Villa DR keeps its facts and identity.
+    existing=next((p for p in app.rows('projects') if canonical(p['data'].get('source',''))==source),None)
+    if existing:pid=existing['id']
+    candidates=[];seen=set();old={a['data']['sha256'] for a in app.rows('assets')}
+    for image_url in dict.fromkeys(page.images):
+        if len(candidates)>=config['images_per_project']*3:break
+        if urlsplit(image_url).scheme!='https':continue
+        try:
+            image_final,mime,data=client.get(image_url,12_000_000)
+            if mime not in ('image/jpeg','image/png','image/webp'):continue
+            sha=hashlib.sha256(data).hexdigest()
+            if sha in seen or sha in old:continue
+            with Image.open(io.BytesIO(data)) as im:
+                w,h=im.size
+                if max(w,h)<config['min_long_edge'] or min(w,h)<600 or w*h>40_000_000:continue
+                im.verify()
+            seen.add(sha)
+            candidates.append((w*h,w,h,sha,image_final,data,mime))
+        except Exception:continue
+    candidates.sort(reverse=True,key=lambda x:x[0])
+    assets=[];fingerprints=[]
+    for _,w,h,sha,image_url,data,mime in candidates:
+        ext={'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp'}[mime]
+        path=app.root/'media'/(sha+ext);path.parent.mkdir(exist_ok=True);path.write_bytes(data)
+        ph=dhash(path)
+        if any((int(ph,16)^int(other,16)).bit_count()<=3 for other in fingerprints):
+            path.unlink();continue
+        fingerprints.append(ph)
+        assets.append({'id':pid+'-'+sha[:12],'project_id':pid,'data':{'path':path.relative_to(app.root).as_posix(),
+            'sha256':sha,'dhash':ph,'pixels':[w,h],'source_url':image_url,'source_page':source,
+            'downloaded_at':utcnow(),'public_status':'public_source','origin':'public_web',
+            'rights_status':'not_assessed','ai_processing_allowed':False,'test_processing_allowed':True,
+            'asset_type':'public_web_image_unclassified','order':len(assets),'quality_score':min(95,60+w*h/200000),
+            'original_bytes_preserved':True,'used':False}})
+        if len(assets)>=config['images_per_project']:break
+    if not assets:return {'status':'no_new_hd_images','source':source}
+    fid=pid+':source_page_title'
+    text='公开来源页面标题：'+page.label+'。'
+    project=existing['data'] if existing else {'name':page.label,'topic':'建筑作品研究','topic_family':'公开建筑作品',
+        'title':'建筑作品 X 空间阅读','risk':'low','editorial_score':70,
+        'observations':[{'fact_id':fid,'text':text}], 'template':None,
+        'attribution':'MOCK 测试稿｜公开建筑图片研究资料，实景/效果图类别待核验；非公司业绩展示。来源：'+source,
+        'source':source}
+    if not existing:project['title']='建筑作品'+pid[-4:]+' X 空间阅读'
+    project.update(public_collection=True,public_collection_at=utcnow(),test_only=True,company_participation=False)
+    # New image selection gets a new revision; prior approvals cannot apply to it.
+    if existing and project.get('template'):
+        for draft in project['template'].values():
+            draft.update(asset_ids=[a['id'] for a in assets],cover_asset=assets[0]['id'],generation_mode='mock_public_asset_composition')
+            if 'MOCK' not in draft['attribution']:draft['attribution']='MOCK 内部测试研究｜'+draft['attribution']
+    with app.db:
+        app.db.execute('INSERT INTO projects VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',(pid,dump(project)))
+        if not existing:
+            app.db.execute('INSERT OR REPLACE INTO facts VALUES(?,?,?)',(fid,pid,dump({'value':text,'verified':True,
+                'source':source,'evidence_type':'page_title_only','observed_at':utcnow()})))
+        for a in assets:app.db.execute('INSERT OR IGNORE INTO assets VALUES(?,?,?)',(a['id'],pid,dump(a['data'])))
+        app.event('public_assets_collected',{'project_id':pid,'images':len(assets),'mode':'mock_only','source':source})
+    return {'status':'imported','project_id':pid,'source':source,'images':len(assets),'pixels':[a['data']['pixels'] for a in assets]}
+
+
+def collect(app,client=None,force=False):
+    if app.environment!='mock':raise ValueError('public_collection_test_only')
+    config=DEFAULT|app.config.get('public_collection',{})
+    if not config['enabled']:return {'status':'disabled'}
+    today=utcnow()[:10]
+    if not force and app.setting('public_collection_day')==today:return {'status':'already_attempted'}
+    with app.db:app.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('public_collection_day',dump(today)))
+    client=client or PublicClient(min(60,config['daily_download_mb'])*1024**2)
+    results=[];imported=0
+    inventory=sum(bool(p['data'].get('public_collection')) for p in app.rows('projects'))
+    if inventory>=min(30,config['max_inventory_projects']):return {'status':'inventory_limit'}
+    for source in config['sources'][:6]:
+        try:
+            for url in source_adapter(source).discover(client,source,min(4,config['pages_per_source'])):
+                if imported>=min(4,config['projects_per_run']):break
+                try:
+                    result=ingest(app,client,url,config);results.append(result)
+                    imported+=int(result['status']=='imported')
+                except Exception as e:results.append({'source':url,'status':'skipped','reason':type(e).__name__})
+        except Exception as e:results.append({'source':source,'status':'skipped','reason':type(e).__name__})
+        if imported>=min(4,config['projects_per_run']):break
+    report={'status':'completed','environment':'mock','results':results,'network_bytes':client.bytes,'real_publication_allowed':False}
+    (app.root/'public_collection_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+    with app.db:app.event('public_collection_cycle',report)
+    return report
+
+
+if __name__=='__main__':
+    from pipeline import Runtime
+    p=argparse.ArgumentParser();p.add_argument('--root',type=Path,required=True);a=p.parse_args()
+    app=Runtime(a.root)
+    try:print(json.dumps(collect(app),ensure_ascii=False))
+    finally:app.close()

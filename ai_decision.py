@@ -45,28 +45,33 @@ def context(app):
         pid=p['id'];d=p['data'];cid=app.generate(pid)
         if not cid:blocked.append({'id':pid,'reason':'missing_verified_basis'});continue
         reviews={pl:app.review(cid,pl,False) for pl in ('douyin','xiaohongshu')}
-        forbidden={'rights','facts','duplicate','rules','job'}
+        forbidden={'rights','facts','duplicate','rules','job','source_restriction','privacy','integrity'}
         failures=sorted({b['code'] for r in reviews.values() for b in r['hard_blocks'] if b['code'] in forbidden})
         if app.environment=='production' and not d.get('ai_processing_allowed'):
             failures.append('ai_processing_not_approved')
         if failures:blocked.append({'id':pid,'reason':failures});continue
         assets=[a for a in app.rows('assets') if a['project_id']==pid]
         assets=[a for a in assets if a['data'].get('public_status')=='public_source' and
-                (app.environment=='mock' and a['data'].get('origin')=='generated_test_fixture' or a['data'].get('ai_processing_allowed') is True)]
+                (app.environment=='mock' and (a['data'].get('origin')=='generated_test_fixture' or app.config.get('public_source_test_mode') is True)
+                 or a['data'].get('ai_processing_allowed') is True)]
         if not assets:blocked.append({'id':pid,'reason':'no_ai_approved_visual_assets'});continue
         facts=[f for f in app.rows('facts') if f['project_id']==pid and f['data'].get('verified') and f['data'].get('source')]
         eligible.append({'id':pid,'topic':d['topic'],'facts':facts,
                          'assets':[{'id':a['id'],'sha256':a['data']['sha256'],'type':Path(a['data']['path']).suffix} for a in assets],
                          'templates':{pl:app.latest(cid,pl)['data'] for pl in reviews},
                          'review':{pl:r['status'] for pl,r in reviews.items()}})
-    snapshots=[dict(r) for r in app.db.execute('SELECT job_id,window,collected_at,quality,data FROM snapshots ORDER BY collected_at DESC LIMIT 300')]
+    snapshots=[dict(r) for r in app.db.execute('SELECT s.job_id,s.window,s.collected_at,s.quality,s.data FROM snapshots s JOIN publish_jobs j ON j.id=s.job_id WHERE j.environment=? ORDER BY collected_at DESC LIMIT 300',(app.environment,))]
     for row in snapshots:row['data']=json.loads(row['data'])
+    snapshots=[r for r in snapshots if r['data'].get('source')==('official' if app.environment=='production' else 'mock')]
     data={'environment':app.environment,'account_bible':app.rows('rules'),
           'history':app.rows('history'),'eligible_projects':eligible,'blocked_projects':blocked,
           'queue':[dict(r) for r in app.db.execute('SELECT * FROM queue ORDER BY day DESC LIMIT 28')],
           'snapshots':snapshots,'strategy_weights':app.setting('strategy_weights') or {},
           'platforms':{pl: {'handle':app.account(pl).get('handle'),'integration':app.adapter(pl).capabilities()['status']} for pl in ('douyin','xiaohongshu')},
           'data_note':'History and analytics may be incomplete; no extrapolated metrics.'}
+    from learning import context as learning_context, version_definition
+    data['long_term_memory']=learning_context(app)
+    data['prompt_version']=version_definition(app,'editorial_prompt',{'policy':POLICY,'version':'v1-evidence-memory'})
     return data
 
 

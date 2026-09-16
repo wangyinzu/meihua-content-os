@@ -23,7 +23,8 @@ def pack(root,target):
     with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as z:
         for p in files:z.write(p,p.relative_to(root))
         z.writestr('checkpoint-manifest.json',json.dumps(manifest))
-    if target.stat().st_size>40*1024**2:raise ValueError('Checkpoint exceeds zero-cost storage allocation; do not upload')
+    limit=min(64,int(os.environ.get('CLOUD_CHECKPOINT_MAX_MB','40')))
+    if target.stat().st_size>limit*1024**2:raise ValueError('Checkpoint exceeds zero-cost storage allocation; do not upload')
 
 
 def unpack(source,target):

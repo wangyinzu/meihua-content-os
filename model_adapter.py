@@ -167,7 +167,7 @@ class MockModelAdapter:
             selected=candidates[0] if candidates else None
             result={'selected_project':selected['id'] if selected else None,'candidates':[{'project_id':x['id'],'reason':'MOCK fixture'} for x in candidates],
                     'rejected':[],'reason':'MOCK testing only','risks':[],'confidence':.8,
-                    'platforms':selected['templates'] if selected else {},'visual_analysis':'MOCK diagrams only'}
+                    'platforms':selected['templates'] if selected else {},'visual_analysis':'MOCK ONLY: metadata and deterministic ordering; no real visual model judgement'}
         elif task=='review':result={'approved':True,'issues':[],'reason':'MOCK independent review','confidence':.8}
         else:result={'recommendations':[],'risks':['MOCK only'],'reason':'No real strategy evidence','confidence':.5}
         return result,[]

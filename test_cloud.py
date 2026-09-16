@@ -10,7 +10,7 @@ from fixtures import init_mock
 from pipeline import Runtime
 from content_os import dump
 from ai_decision import scheduled
-from cloud_checkpoint import pack,unpack,initialize
+from cloud_checkpoint import pack,unpack,initialize,fetch
 from cloud_once import cycle
 
 
@@ -87,6 +87,15 @@ class CloudTests(unittest.TestCase):
         renamed=target/'closed.sqlite'
         database.rename(renamed)
         self.assertTrue(renamed.exists())
+
+    def test_fetch_uses_creation_time_not_artifact_id(self):
+        from types import SimpleNamespace
+        inventory={'artifacts':[
+            {'id':200,'created_at':'2026-09-16T06:37:00Z','expired':False,'workflow_run':{'id':1}},
+            {'id':100,'created_at':'2026-09-16T06:42:00Z','expired':False,'workflow_run':{'id':2}}]}
+        with patch.dict(os.environ,{'GITHUB_REPOSITORY':'owner/repo'}),patch('cloud_checkpoint.subprocess.run',side_effect=[SimpleNamespace(returncode=0,stdout=json.dumps(inventory)),SimpleNamespace(returncode=0)]) as calls,patch('cloud_checkpoint.unpack'):
+            fetch('unused')
+            self.assertEqual(calls.call_args_list[1].args[0][3],'2')
 
 
 if __name__=='__main__':unittest.main()
