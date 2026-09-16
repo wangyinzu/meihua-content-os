@@ -22,6 +22,18 @@ DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects'
            'projects_per_run': 2, 'pages_per_source': 4, 'images_per_project': 16,
            'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
 
+def inventory_status(app):
+    """Return durable supply level; only projects passing the 9-image gate count."""
+    from image_policy import assess
+    qualified=0
+    for p in app.rows('projects'):
+        assets=[a for a in app.rows('assets') if a['project_id']==p['id']]
+        if assess(app,assets,p['id']).get('effective_count',0)>=9: qualified+=1
+    level='Healthy' if qualified>=30 else ('Low' if qualified>=15 else 'Critical')
+    return {'level':level,'qualified_projects':qualified,'checked_at':utcnow()}
+
+def checkpoint_path(app): return app.root/'public_collection_checkpoint.json'
+
 RESTRICTIONS = re.compile(r'禁止转载|不得转载|禁止商业使用|不得用于商业|付费授权|未经.{0,12}许可.{0,12}(?:不得|禁止)|'
     r'no\s+(?:reproduction|republication|commercial use)|(?:reproduction|commercial use|republication).{0,60}(?:prohibited|not permitted)|'
     r'not\s+(?:be\s+)?(?:reproduced|republished).{0,70}(?:permission|consent)|paid\s+licen[cs]e|licen[cs](?:e|ing)\s+fee', re.I)
@@ -283,7 +295,8 @@ def collect(app,client=None,force=False):
     config['replenish']=True
     if not config['enabled']:return {'status':'disabled'}
     today=utcnow()[:10]
-    if not force and app.setting('public_collection_day')==today:return {'status':'already_attempted'}
+    checkpoint=json.loads(checkpoint_path(app).read_text(encoding='utf-8')) if checkpoint_path(app).exists() else {'processed':[],'batches':0}
+    if not force and app.setting('public_collection_day')==today:return {'status':'already_attempted','inventory':inventory_status(app)}
     with app.db:app.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('public_collection_day',dump(today)))
     client=client or PublicClient(min(60,config['daily_download_mb'])*1024**2)
     results=[];imported=0
@@ -305,7 +318,10 @@ def collect(app,client=None,force=False):
                 except Exception as e:results.append({'source':url,'status':'skipped','reason':type(e).__name__})
         except Exception as e:results.append({'source':source,'status':'skipped','reason':type(e).__name__})
         if imported>=min(4,config['projects_per_run']):break
-    report={'status':'completed','environment':'mock','results':results,'network_bytes':client.bytes,'real_publication_allowed':False}
+    checkpoint['batches']=int(checkpoint.get('batches',0))+1
+    checkpoint['last_batch_at']=utcnow(); checkpoint['last_results']=len(results)
+    checkpoint_path(app).write_text(json.dumps(checkpoint,ensure_ascii=False,indent=2),encoding='utf-8')
+    report={'status':'completed','environment':'mock','results':results,'network_bytes':client.bytes,'real_publication_allowed':False,'inventory':inventory_status(app),'batch':checkpoint['batches']}
     (app.root/'public_collection_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     with app.db:app.event('public_collection_cycle',report)
     return report
