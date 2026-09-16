@@ -26,7 +26,7 @@ def decision_valid(app,cid,platform):
     if not content:return False
     pid=content['project_id'];draft=app.latest(cid,platform)['data']
     facts=[f for f in app.rows('facts') if f['project_id']==pid and f['data'].get('verified') and f['data'].get('source')]
-    assets=[{'id':a['id'],'sha256':a['data']['sha256'],'type':Path(a['data']['path']).suffix} for a in app.rows('assets') if a['project_id']==pid and a['data'].get('public_status')=='public_source' and a['data'].get('ai_processing_allowed') is True]
+    assets=[{'id':a['id'],'sha256':a['data']['sha256'],'type':Path(a['data']['path']).suffix} for a in app.rows('assets') if a['project_id']==pid and a['data'].get('public_status')=='public_source' and a['data'].get('ai_processing_allowed') is True and not a['data'].get('editorial_exclusion')]
     proof=digest({'facts':facts,'assets':assets})
     for row in app.db.execute('SELECT * FROM ai_decisions WHERE environment="production" AND task="daily" ORDER BY at DESC LIMIT 100'):
         result=json.loads(row['result']);refs=json.loads(row['input_refs']);calls=json.loads(row['call_ids'])
@@ -45,12 +45,12 @@ def context(app):
         pid=p['id'];d=p['data'];cid=app.generate(pid)
         if not cid:blocked.append({'id':pid,'reason':'missing_verified_basis'});continue
         reviews={pl:app.review(cid,pl,False) for pl in ('douyin','xiaohongshu')}
-        forbidden={'rights','facts','duplicate','rules','job','source_restriction','privacy','integrity'}
+        forbidden={'rights','facts','duplicate','rules','job','source_restriction','privacy','integrity','image_count','image_quality'}
         failures=sorted({b['code'] for r in reviews.values() for b in r['hard_blocks'] if b['code'] in forbidden})
         if app.environment=='production' and not d.get('ai_processing_allowed'):
             failures.append('ai_processing_not_approved')
         if failures:blocked.append({'id':pid,'reason':failures});continue
-        assets=[a for a in app.rows('assets') if a['project_id']==pid]
+        assets=[a for a in app.rows('assets') if a['project_id']==pid and not a['data'].get('editorial_exclusion')]
         assets=[a for a in assets if a['data'].get('public_status')=='public_source' and
                 (app.environment=='mock' and (a['data'].get('origin')=='generated_test_fixture' or app.config.get('public_source_test_mode') is True)
                  or a['data'].get('ai_processing_allowed') is True)]
@@ -108,7 +108,7 @@ def validate_editor(result, data):
         for key in ('title','body','attribution','source_url'):
             if not isinstance(draft.get(key),str) or not draft[key].strip():raise AIUnavailable('missing_draft_field')
         ids=draft.get('asset_ids',[])
-        if not ids or len(ids)!=len(set(ids)) or not set(ids)<=allowed_assets or draft.get('cover_asset') not in ids:
+        if len(ids)<9 or len(ids)!=len(set(ids)) or not set(ids)<=allowed_assets or draft.get('cover_asset') not in ids:
             raise AIUnavailable('invalid_asset_selection')
         if not draft.get('fact_ids') or not set(draft['fact_ids'])<=facts:raise AIUnavailable('unverified_fact_reference')
         if draft.get('platform')!=pl or draft.get('rule_version')!=p['templates'][pl]['rule_version']:raise AIUnavailable('invalid_rule_reference')
@@ -137,8 +137,9 @@ def run(app, now=None, adapter=None, task='daily', retry=False, resume_scope=Non
     local=now.astimezone(timezone(timedelta(minutes=app.config['timezone_offset_minutes'])))
     period=local.strftime('%Y-%m-%d' if task=='daily' else '%G-W%V' if task=='weekly' else '%Y-%m')
     key=f'{app.environment}:{task}:{period}'
+    if resume_scope=='nine-image-rule' and app.environment!='mock':raise AIUnavailable('mock_resume_scope_only')
     if resume_scope is not None:
-        if resume_scope not in ('authorized-budget-10','authorized-budget-10-preparation','authorized-review-frequency','authorized-review-edits','authorized-budget-20-appearance-review') or retry:raise AIUnavailable('invalid_resume_scope')
+        if resume_scope not in ('authorized-budget-10','authorized-budget-10-preparation','authorized-review-frequency','authorized-review-edits','authorized-budget-20-appearance-review','nine-image-rule') or retry:raise AIUnavailable('invalid_resume_scope')
         key+=':'+resume_scope
     if retry:
         prior=app.db.execute('SELECT state FROM ai_runs WHERE key=?',(key,)).fetchone()

@@ -171,7 +171,8 @@ class Runtime(OS):
             if sha in seen or sha in used: continue
             seen.add(sha); chosen.append(a)
         chosen.sort(key=lambda a: (a['data'].get('order', 99), a['id']))
-        return [a['id'] for a in chosen[:14]]
+        from image_policy import assess
+        return assess(self,chosen,pid)['accepted_ids'][:14]
 
     def generate(self, project_id):
         row = next(r for r in self.rows('projects') if r['id'] == project_id)
@@ -213,6 +214,7 @@ class Runtime(OS):
             if self.db.execute('SELECT 1 FROM publish_jobs WHERE content_id=?', (cid,)).fetchone(): continue
             if self.db.execute('SELECT 1 FROM queue WHERE content_id=? AND day>=?', (cid, start.isoformat())).fetchone(): continue
             rs = [self.review(cid, pl, False) for pl in PLATFORMS]
+            if any(b['code'] in ('image_count','image_quality') for r in rs for b in r['hard_blocks']):continue
             clear = all(r['rights_result'] != 'blocked_rights' for r in rs)
             family = p['data'].get('topic_family', p['data']['topic'])
             recent = sum(h['data'].get('topic_family',h['data'].get('topic')) == family for h in self.rows('history'))
@@ -228,7 +230,9 @@ class Runtime(OS):
                 if d.weekday() not in self.config['weekdays']:
                     self.db.execute('INSERT INTO queue VALUES(?,NULL,?,?) ON CONFLICT(day) DO UPDATE SET content_id=NULL,topic=excluded.topic,reason=excluded.reason',(day,'休息日','配置为不发布；旧任务另行核验'))
                     continue
-                if old and old['content_id']: continue
+                if old and old['content_id']:
+                    prior=[self.review(old['content_id'],pl,False) for pl in PLATFORMS]
+                    if not any(b['code'] in ('image_count','image_quality') for r in prior for b in r['hard_blocks']):continue
                 if candidates:
                     score,cid,topic=candidates.pop(0); reason=f'库存/权利/历史排序={score:.1f}；仅测试计划'
                 else: cid,topic,reason=None,directions[i%len(directions)],'needs_assets：不虚构素材或授权'

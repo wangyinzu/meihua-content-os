@@ -1,0 +1,757 @@
+{
+  "settings": {
+    "active_rule": "bible-20260916-nine-images-v2",
+    "paused": false,
+    "operation_mode": "human_approval",
+    "topic_directions": [
+      "砖石肌理 X 庭院借景",
+      "水平体块 X 庭院光影",
+      "土色肌理 X 弧线秩序",
+      "儿童成长 X 安静收纳",
+      "轻法线条 X 深色框景"
+    ],
+    "audience_timezone": null,
+    "posting_cadence": null
+  },
+  "accounts": {
+    "douyin": {
+      "handle": "MeihuaJianshe",
+      "subject": null,
+      "certification": null,
+      "scopes": [],
+      "official_publishing_authorized": false,
+      "history_verified": true,
+      "platform_rules_verified": false,
+      "basis": "抖音公开六篇已核验；小红书由用户确认存在，未核验主页",
+      "history_scope": "公开主页快照，非后台全量"
+    },
+    "xiaohongshu": {
+      "handle": "MeihuaJianshe",
+      "subject": null,
+      "certification": null,
+      "scopes": [],
+      "official_publishing_authorized": false,
+      "history_verified": false,
+      "platform_rules_verified": false,
+      "basis": "抖音公开六篇已核验；小红书由用户确认存在，未核验主页",
+      "history_scope": "公开主页快照，非后台全量"
+    }
+  },
+  "bible": {
+    "version": "bible-20260916-nine-images-v2",
+    "source": "rules/01_账号内容风格规范与下次选题.md",
+    "hashtag_count": 5,
+    "title_format": "A X B",
+    "banned_terms": [
+      "世界第一",
+      "最顶级",
+      "天花板",
+      "闭眼抄",
+      "我司设计",
+      "美华承建",
+      "我司项目",
+      "高级感拉满"
+    ],
+    "tone": "克制，具体，空间/材质/光线；无营销套话",
+    "cover": "完整主景，不额外加营销大字",
+    "normal_images": [
+      9,
+      14
+    ],
+    "small_coherent_sets_allowed": false,
+    "rights_hard_block": true,
+    "unknown_fact_policy": "omit",
+    "xiaohongshu_style": "继承品牌的试行版，待历史核验",
+    "rule_origin": "沿用现有报告与用户要求；不是新品牌规范",
+    "image_policy": {
+      "minimum_effective_images": 9,
+      "minimum_long_edge": 1600,
+      "minimum_short_edge": 900,
+      "no_duplicate_or_crop_padding": true,
+      "independent_platform_cover_and_order": true,
+      "default_coverage": [
+        "cover",
+        "overall",
+        "core_space_or_primary_view",
+        "detail_or_material",
+        "supplementary_view"
+      ],
+      "coverage_adjustable_with_project_reason": true,
+      "insufficient_assets": "supplement_then_next_project",
+      "semantic_review_required": true
+    }
+  },
+  "projects": [
+    {
+      "id": "villa-dr",
+      "data": {
+        "name": "Villa DR",
+        "topic": "砖石肌理 X 庭院借景",
+        "source": "https://jumaarchitects.be/en/projects/villa-dr",
+        "editorial_score": 91,
+        "template": {
+          "douyin": {
+            "rule_version": "bible-20260916-nine-images-v2",
+            "title": "砖石肌理 X 庭院借景",
+            "body": "关于材质与视线的延续。\n浅色砖石收住建筑的轮廓，落地窗把绿意带进餐厨。\n从庭院到室内，木色与石材接住光，也让视线有了停留。",
+            "attribution": "案例分享｜Villa DR 建筑与室内效果图\n建筑设计：JUMA architects\n可视化：Spectrum\n图片来源：JUMA architects 官网",
+            "source_url": "https://jumaarchitects.be/en/projects/villa-dr",
+            "hashtags": [
+              "建筑",
+              "室内设计",
+              "空间美学",
+              "设计",
+              "装修"
+            ],
+            "asset_ids": [
+              "villa-dr-01",
+              "villa-dr-02",
+              "villa-dr-03",
+              "villa-dr-04",
+              "villa-dr-05",
+              "villa-dr-06"
+            ],
+            "cover_asset": "villa-dr-01",
+            "fact_ids": [
+              "villa-dr:name",
+              "villa-dr:designer",
+              "villa-dr:visualizer",
+              "villa-dr:medium",
+              "villa-dr:visual_observations"
+            ],
+            "template_origin": "现有审阅稿",
+            "generation_mode": "evidence_bound_template",
+            "platform": "douyin"
+          },
+          "xiaohongshu": {
+            "rule_version": "bible-20260916-nine-images-v2",
+            "title": "砖石肌理 X 庭院借景",
+            "body": "这组空间值得看的是，庭院与室内如何接在一起。\n\n第一处是窗。餐厨正对整面玻璃，窗外的绿意进入日常视线，木色顶面让室内多了一层温度。\n\n第二处是砖石。浅色立面通过不同的排列方向形成细微层次，靠近看，比远看更丰富。\n\n第三处是光。窗边梳妆区与洗漱空间都保留了自然光，木饰面、石材和浅色墙面之间，有清楚而克制的变化。\n\n从建筑全景到室内细节，六张图看同一个项目。",
+            "attribution": "案例分享｜Villa DR 建筑与室内效果图\n建筑设计：JUMA architects\n可视化：Spectrum\n图片来源：JUMA architects 官网",
+            "source_url": "https://jumaarchitects.be/en/projects/villa-dr",
+            "hashtags": [
+              "建筑",
+              "室内设计",
+              "空间美学",
+              "设计",
+              "装修"
+            ],
+            "asset_ids": [
+              "villa-dr-01",
+              "villa-dr-02",
+              "villa-dr-03",
+              "villa-dr-04",
+              "villa-dr-05",
+              "villa-dr-06"
+            ],
+            "cover_asset": "villa-dr-01",
+            "fact_ids": [
+              "villa-dr:name",
+              "villa-dr:designer",
+              "villa-dr:visualizer",
+              "villa-dr:medium",
+              "villa-dr:visual_observations"
+            ],
+            "template_origin": "现有审阅稿",
+            "generation_mode": "evidence_bound_template",
+            "platform": "xiaohongshu"
+          }
+        },
+        "template_review": "图像与文字由助手逐句核验；最终人工审批另行记录"
+      }
+    },
+    {
+      "id": "villa-bb",
+      "data": {
+        "name": "Villa BB",
+        "topic": "水平体块 X 庭院光影",
+        "source": "https://jumaarchitects.be/en/projects/villa-bb",
+        "editorial_score": 88,
+        "template": {
+          "douyin": {
+            "rule_version": "bible-20260916-nine-images-v2",
+            "title": "水平体块 X 庭院光影",
+            "body": "关于建筑与庭院的连接。\n水平展开的体块，让窗与墙形成清楚的节奏。\n绿意靠近立面，室内外的视线有了延续。",
+            "attribution": "案例分享｜Villa BB 建筑与室内效果图\n建筑设计：JUMA architects\n可视化：Spectrum\n图片来源：JUMA architects 官网",
+            "source_url": "https://jumaarchitects.be/en/projects/villa-bb",
+            "hashtags": [
+              "建筑",
+              "室内设计",
+              "空间美学",
+              "设计",
+              "装修"
+            ],
+            "asset_ids": [
+              "villa-bb-01",
+              "villa-bb-02",
+              "villa-bb-03",
+              "villa-bb-04"
+            ],
+            "cover_asset": "villa-bb-01",
+            "fact_ids": [
+              "villa-bb:name",
+              "villa-bb:designer",
+              "villa-bb:visualizer",
+              "villa-bb:medium",
+              "villa-bb:visual_observations"
+            ],
+            "template_origin": "依据已查看官方图组的本轮编辑稿",
+            "generation_mode": "evidence_bound_template",
+            "platform": "douyin"
+          },
+          "xiaohongshu": {
+            "rule_version": "bible-20260916-nine-images-v2",
+            "title": "水平体块 X 庭院光影",
+            "body": "这组空间可以从两个角度看。\n\n先看建筑。水平展开的体块与大面积玻璃，让墙面和开口的关系更清楚。\n\n再看庭院。植物贴近立面，从室内向外看，绿意成为空间的一部分。\n\n白天与傍晚的四个视角，记录同一个项目的光线变化。",
+            "attribution": "案例分享｜Villa BB 建筑与室内效果图\n建筑设计：JUMA architects\n可视化：Spectrum\n图片来源：JUMA architects 官网",
+            "source_url": "https://jumaarchitects.be/en/projects/villa-bb",
+            "hashtags": [
+              "建筑",
+              "室内设计",
+              "空间美学",
+              "设计",
+              "装修"
+            ],
+            "asset_ids": [
+              "villa-bb-01",
+              "villa-bb-02",
+              "villa-bb-03",
+              "villa-bb-04"
+            ],
+            "cover_asset": "villa-bb-01",
+            "fact_ids": [
+              "villa-bb:name",
+              "villa-bb:designer",
+              "villa-bb:visualizer",
+              "villa-bb:medium",
+              "villa-bb:visual_observations"
+            ],
+            "template_origin": "依据已查看官方图组的本轮编辑稿",
+            "generation_mode": "evidence_bound_template",
+            "platform": "xiaohongshu"
+          }
+        },
+        "template_review": "图像与文字由助手逐句核验；最终人工审批另行记录"
+      }
+    },
+    {
+      "id": "neoclassical",
+      "data": {
+        "name": "Neoclassical apartment",
+        "topic": "轻法线条 X 深色框景",
+        "source": "https://www.behance.net/gallery/148733667/Neoclassical-apartment",
+        "editorial_score": 87,
+        "template": null,
+        "status": "candidate_only",
+        "rights": "All Rights Reserved，未获授权",
+        "note": "联系表仅作参考，不作为单张可发布素材导入"
+      }
+    }
+  ],
+  "facts": [
+    {
+      "id": "villa-dr:name",
+      "project_id": "villa-dr",
+      "data": {
+        "value": "Villa DR",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-dr",
+        "checked_on": "2026-09-15",
+        "evidence_type": "official_project_page",
+        "asset_ids": [],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-dr:designer",
+      "project_id": "villa-dr",
+      "data": {
+        "value": "JUMA architects",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-dr",
+        "checked_on": "2026-09-15",
+        "evidence_type": "official_project_page",
+        "asset_ids": [],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-dr:visualizer",
+      "project_id": "villa-dr",
+      "data": {
+        "value": "Spectrum",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-dr",
+        "checked_on": "2026-09-15",
+        "evidence_type": "official_project_page",
+        "asset_ids": [],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-dr:medium",
+      "project_id": "villa-dr",
+      "data": {
+        "value": "建筑与室内效果图",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-dr",
+        "checked_on": "2026-09-15",
+        "evidence_type": "official_project_page",
+        "asset_ids": [],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-dr:visual_observations",
+      "project_id": "villa-dr",
+      "data": {
+        "value": "公开项目图像已目视核查；不得推导面积、造价、客户、建成年份或美华参与关系",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-dr",
+        "checked_on": "2026-09-15",
+        "evidence_type": "visual_review",
+        "asset_ids": [
+          "villa-dr-01",
+          "villa-dr-02",
+          "villa-dr-03",
+          "villa-dr-04",
+          "villa-dr-05",
+          "villa-dr-06"
+        ],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-bb:name",
+      "project_id": "villa-bb",
+      "data": {
+        "value": "Villa BB",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-bb",
+        "checked_on": "2026-09-15",
+        "evidence_type": "official_project_page",
+        "asset_ids": [],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-bb:designer",
+      "project_id": "villa-bb",
+      "data": {
+        "value": "JUMA architects",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-bb",
+        "checked_on": "2026-09-15",
+        "evidence_type": "official_project_page",
+        "asset_ids": [],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-bb:visualizer",
+      "project_id": "villa-bb",
+      "data": {
+        "value": "Spectrum",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-bb",
+        "checked_on": "2026-09-15",
+        "evidence_type": "official_project_page",
+        "asset_ids": [],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-bb:medium",
+      "project_id": "villa-bb",
+      "data": {
+        "value": "建筑与室内效果图",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-bb",
+        "checked_on": "2026-09-15",
+        "evidence_type": "official_project_page",
+        "asset_ids": [],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    },
+    {
+      "id": "villa-bb:visual_observations",
+      "project_id": "villa-bb",
+      "data": {
+        "value": "公开项目图像已目视核查；不得推导面积、造价、客户、建成年份或美华参与关系",
+        "verified": true,
+        "source": "https://jumaarchitects.be/en/projects/villa-bb",
+        "checked_on": "2026-09-15",
+        "evidence_type": "visual_review",
+        "asset_ids": [
+          "villa-bb-01",
+          "villa-bb-02",
+          "villa-bb-03",
+          "villa-bb-04"
+        ],
+        "scope": "本轮研究核查，非版权许可"
+      }
+    }
+  ],
+  "assets": [
+    {
+      "id": "villa-dr-01",
+      "project_id": "villa-dr",
+      "data": {
+        "path": "media/villa-dr-01.jpg",
+        "sha256": "3343ffefda1aa22a6eb08f0e17649b7153e35fc9fe6bbe1fd3a060015b4cdea5",
+        "pixels": [
+          1720,
+          961
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1398.jpg?t=1774363432",
+        "description": "01 建筑与庭院全景｜封面",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-dr-02",
+      "project_id": "villa-dr",
+      "data": {
+        "path": "media/villa-dr-02.jpg",
+        "sha256": "70b41e145c82164863843be21dc5c98534c17b9b05209472b56500501a43b5f5",
+        "pixels": [
+          1720,
+          1147
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1400.jpg?t=1774364397",
+        "description": "02 餐厨向外借景",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-dr-03",
+      "project_id": "villa-dr",
+      "data": {
+        "path": "media/villa-dr-03.jpg",
+        "sha256": "3695e8c905a426ec48675dabbfc87e94ce258faf2601be9110df6bf894385c47",
+        "pixels": [
+          1720,
+          1147
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1397.jpg?t=1774363432",
+        "description": "03 立面肌理与庭院台阶",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-dr-04",
+      "project_id": "villa-dr",
+      "data": {
+        "path": "media/villa-dr-04.jpg",
+        "sha256": "35564c2601d423023d71b0e8f53e0c5b55ba0f92eeea457807361d5fba8ce47e",
+        "pixels": [
+          1720,
+          1147
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1392.jpg?t=1774364376",
+        "description": "04 窗边梳妆区",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-dr-05",
+      "project_id": "villa-dr",
+      "data": {
+        "path": "media/villa-dr-05.jpg",
+        "sha256": "dfa03340ff09ecf7067f5b9e772fc2851eb19558e6b655c4e55c24b5d69c3fd8",
+        "pixels": [
+          1720,
+          1147
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1399.jpg?t=1774364376",
+        "description": "05 衣帽间与木饰面",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-dr-06",
+      "project_id": "villa-dr",
+      "data": {
+        "path": "media/villa-dr-06.jpg",
+        "sha256": "9000b5fb31cac61712bb9cf328affe72e492feffbea740bbfd48505460d816f9",
+        "pixels": [
+          1720,
+          1147
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1393.jpg?t=1774364372",
+        "description": "06 洗漱空间与自然光",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-bb-01",
+      "project_id": "villa-bb",
+      "data": {
+        "path": "media/villa-bb-01.jpg",
+        "sha256": "c976ffbfe5d4f190776004743969713d8244f0a59b73e78a1f8e4d24eb6d416b",
+        "pixels": [
+          1720,
+          967
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1054.jpg?t=1713445128",
+        "description": "01 建筑与花园",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-bb-02",
+      "project_id": "villa-bb",
+      "data": {
+        "path": "media/villa-bb-02.jpg",
+        "sha256": "d837b20f5bf1fe9b93544ce3db196c2f7253f6bcd785dc658546a5afcd404dd0",
+        "pixels": [
+          1720,
+          967
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1053.jpg?t=1713445128",
+        "description": "02 建筑另一视角",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-bb-03",
+      "project_id": "villa-bb",
+      "data": {
+        "path": "media/villa-bb-03.jpg",
+        "sha256": "41c920b3c1ab303c247f46b6d3de3476a41b494c72b65e7d11c3ec37732e6435",
+        "pixels": [
+          1720,
+          966
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1055.jpg?t=1713445605",
+        "description": "03 室内视角",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    },
+    {
+      "id": "villa-bb-04",
+      "project_id": "villa-bb",
+      "data": {
+        "path": "media/villa-bb-04.jpg",
+        "sha256": "49b0e843be54cf8d3fd65ee2910f3bff4d2be1e7f0c83d9914f5a6aab688b684",
+        "pixels": [
+          1720,
+          967
+        ],
+        "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1052.jpg?t=1713445128",
+        "description": "04 夜景",
+        "public_status": "public_source",
+        "watermark": "none_observed",
+        "rights_status": "unknown",
+        "asset_type": "architectural_render",
+        "used": false,
+        "designer": "JUMA architects",
+        "visualizer": "Spectrum"
+      }
+    }
+  ],
+  "licenses": [
+    {
+      "id": "villa-dr:rights",
+      "project_id": "villa-dr",
+      "data": {
+        "status": "unknown",
+        "licensor": null,
+        "platforms": [],
+        "commercial": false,
+        "public_distribution": false,
+        "valid_from": null,
+        "expires_at": null,
+        "verified_by": null,
+        "evidence_file": null,
+        "asset_ids": [
+          "villa-dr-01",
+          "villa-dr-02",
+          "villa-dr-03",
+          "villa-dr-04",
+          "villa-dr-05",
+          "villa-dr-06"
+        ],
+        "attribution": "案例分享｜Villa DR 建筑与室内效果图\n建筑设计：JUMA architects\n可视化：Spectrum\n图片来源：JUMA architects 官网",
+        "terms_compatible": false,
+        "note": "尚无权利人授权；无水印不是许可"
+      }
+    },
+    {
+      "id": "villa-bb:rights",
+      "project_id": "villa-bb",
+      "data": {
+        "status": "unknown",
+        "licensor": null,
+        "platforms": [],
+        "commercial": false,
+        "public_distribution": false,
+        "valid_from": null,
+        "expires_at": null,
+        "verified_by": null,
+        "evidence_file": null,
+        "asset_ids": [
+          "villa-bb-01",
+          "villa-bb-02",
+          "villa-bb-03",
+          "villa-bb-04"
+        ],
+        "attribution": "案例分享｜Villa BB 建筑与室内效果图\n建筑设计：JUMA architects\n可视化：Spectrum\n图片来源：JUMA architects 官网",
+        "terms_compatible": false,
+        "note": "尚无权利人授权；无水印不是许可"
+      }
+    }
+  ],
+  "history": [
+    {
+      "id": "douyin-observed-1",
+      "platform": "douyin",
+      "data": {
+        "title": "温润木色 X 当代极简",
+        "topic": "温润木色 X 当代极简",
+        "project_id": "narrative-of-light",
+        "image_count": null,
+        "external_id": null,
+        "published_at": null,
+        "asset_hashes": [],
+        "source": "rules/01_账号内容风格规范与下次选题.md",
+        "observed_on": "2026-09-15",
+        "note": "未知发布时间不推算；历史图像指纹未完整导入"
+      }
+    },
+    {
+      "id": "douyin-observed-2",
+      "platform": "douyin",
+      "data": {
+        "title": "轻法式 X 中古风",
+        "topic": "轻法式 X 中古风",
+        "project_id": null,
+        "image_count": 14,
+        "external_id": "7634114727321443493",
+        "published_at": null,
+        "asset_hashes": [],
+        "source": "rules/01_账号内容风格规范与下次选题.md",
+        "observed_on": "2026-09-15",
+        "note": "未知发布时间不推算；历史图像指纹未完整导入"
+      }
+    },
+    {
+      "id": "douyin-observed-3",
+      "platform": "douyin",
+      "data": {
+        "title": "西域风情 X 现代民族风",
+        "topic": "西域风情 X 现代民族风",
+        "project_id": null,
+        "image_count": 34,
+        "external_id": "7633731798405866873",
+        "published_at": null,
+        "asset_hashes": [],
+        "source": "rules/01_账号内容风格规范与下次选题.md",
+        "observed_on": "2026-09-15",
+        "note": "未知发布时间不推算；历史图像指纹未完整导入"
+      }
+    },
+    {
+      "id": "douyin-observed-4",
+      "platform": "douyin",
+      "data": {
+        "title": "Labubu X 男孩卧室",
+        "topic": "Labubu X 男孩卧室",
+        "project_id": null,
+        "image_count": 9,
+        "external_id": "7632521703352680575",
+        "published_at": null,
+        "asset_hashes": [],
+        "source": "rules/01_账号内容风格规范与下次选题.md",
+        "observed_on": "2026-09-15",
+        "note": "未知发布时间不推算；历史图像指纹未完整导入"
+      }
+    },
+    {
+      "id": "douyin-observed-5",
+      "platform": "douyin",
+      "data": {
+        "title": "现代解构主义 x 极简东方神韵",
+        "topic": "现代解构主义 x 极简东方神韵",
+        "project_id": null,
+        "image_count": 11,
+        "external_id": "7619396914799180458",
+        "published_at": null,
+        "asset_hashes": [],
+        "source": "rules/01_账号内容风格规范与下次选题.md",
+        "observed_on": "2026-09-15",
+        "note": "未知发布时间不推算；历史图像指纹未完整导入"
+      }
+    },
+    {
+      "id": "douyin-observed-6",
+      "platform": "douyin",
+      "data": {
+        "title": "新中式 x 欧式极简",
+        "topic": "新中式 x 欧式极简",
+        "project_id": null,
+        "image_count": 13,
+        "external_id": "7619315335707274054",
+        "published_at": null,
+        "asset_hashes": [],
+        "source": "rules/01_账号内容风格规范与下次选题.md",
+        "observed_on": "2026-09-15",
+        "note": "未知发布时间不推算；历史图像指纹未完整导入"
+      }
+    }
+  ]
+}

@@ -22,7 +22,8 @@ class PublicAssetTests(unittest.TestCase):
         self.assertNotIn('rights',{x['code'] for x in r['hard_blocks']})
         self.assertEqual(r['rights_result'],'public_research_test_not_a_license')
         self.assertFalse(any(x['data']['status']=='authorized' for x in self.app.rows('licenses')))
-        self.assertIn('villa-dr',[x['id'] for x in context(self.app)['eligible_projects']])
+        self.assertNotIn('villa-dr',[x['id'] for x in context(self.app)['eligible_projects']])
+        self.assertIn('image_count',{x['code'] for x in r['hard_blocks']})
     def test_mock_flag_cannot_unlock_production(self):
         cid=self.app.generate('villa-dr');self.app.environment='production'
         self.assertEqual(self.app.review(cid,'douyin',False)['status'],'blocked_rights')
@@ -59,14 +60,14 @@ class PublicAssetTests(unittest.TestCase):
         self.assertEqual((self.app.root/asset['data']['path']).read_bytes(),original)
         self.assertEqual(ingest(self.app,client,url,DEFAULT)['status'],'duplicate_project')
         cid=self.app.generate(result['project_id'])
-        self.assertNotEqual(self.app.latest(cid,'douyin')['data']['body'],self.app.latest(cid,'xiaohongshu')['data']['body'])
-        self.assertIn(result['project_id'],[p['id'] for p in context(self.app)['eligible_projects']])
+        self.assertIsNone(cid)  # Flat single image cannot enter content production.
+        self.assertNotIn(result['project_id'],[p['id'] for p in context(self.app)['eligible_projects']])
     def test_mock_ai_runs_without_key(self):
         result=run(self.app)
         self.assertEqual(result['state'],'completed')
         row=self.app.db.execute('SELECT result FROM ai_decisions WHERE task="daily"').fetchone()
-        result=json.loads(row[0]);self.assertIsNotNone(result['selected_project'])
-        self.assertEqual(set(result['platforms']),{'douyin','xiaohongshu'})
+        result=json.loads(row[0]);self.assertIsNone(result['selected_project'])
+        self.assertFalse(result['platforms'])
 
 
 if __name__=='__main__':unittest.main()

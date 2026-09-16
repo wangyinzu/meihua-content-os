@@ -174,6 +174,12 @@ class OS:
                 block('facts', '混入其他项目图片')
             if a['data'].get('public_status') != 'public_source':
                 block('privacy', aid + ' 公开状态待核验')
+        from image_policy import assess
+        image_check=assess(self,[assets[x] for x in ids if x in assets],ev['content']['project_id'])
+        if image_check['effective_count']<9:
+            block('image_count','至少9张有效且非近似重复图片；当前有效 '+str(image_check['effective_count']))
+        if image_check['rejected']:
+            block('image_quality','图片完整性/清晰度/项目相关性/近似重复检查未通过：'+dump(image_check['rejected']))
         if d.get('cover_asset') not in ids:
             block('assets', '封面不在本图组')
         # A single verified grant must cover every selected image, both usage and attribution.
@@ -201,7 +207,8 @@ class OS:
         text = d.get('title', '') + d.get('body', '')
         if any(word in text for word in rules.get('banned_terms', [])):
             block('rules', '命中禁止的夸大或自有项目暗示')
-        if not d.get('source_url') or '效果图' not in d.get('attribution', ''):
+        medium_label='实景摄影' if ev['project']['data'].get('medium')=='photography' else '效果图'
+        if not d.get('source_url') or medium_label not in d.get('attribution', ''):
             block('facts', '缺少来源或效果图说明')
         facts = {r['id']: r['data'] for r in ev['facts']}
         participation=any(f.get('verified') is True and f.get('source') and f.get('kind')=='company_participation'
@@ -239,7 +246,7 @@ class OS:
         codes = {f['code'] for f in failures}
         status = 'blocked_rights' if 'rights' in codes else ('blocked' if codes - {'approval'} else ('needs_approval' if codes else 'ready_to_publish'))
         result = {'content_id': cid, 'platform': platform, 'version': rev['version'], 'binding': binding,
-                  'status': status, 'hard_blocks': failures, 'warnings': warnings, 'reviewed_at': utcnow()}
+                  'image_check':image_check,'status': status, 'hard_blocks': failures, 'warnings': warnings, 'reviewed_at': utcnow()}
         if persist:
             with self.db:
                 self.db.execute('INSERT INTO reviews(content_id,platform,version,data,created_at) VALUES(?,?,?,?,?)', (cid, platform, rev['version'], dump(result), utcnow()))

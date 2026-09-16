@@ -60,7 +60,7 @@ class PreparationRuntime(Runtime):
         r=super().review(cid,platform,False,**kwargs)
         # Preparation approval is NOT publishing approval. Keep every original
         # gate visible; only publication-only prerequisites are deferred here.
-        deferred={'rights','integration','history','platform','semantic_review','approval','ai_review'}
+        deferred={'rights','integration','history','platform','semantic_review','approval'}
         r['publication_hard_blocks']=r['hard_blocks']
         r['hard_blocks']=[b for b in r['hard_blocks'] if b['code'] not in deferred]
         r['rights_result']='public_source_preparation_only'

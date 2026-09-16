@@ -20,6 +20,8 @@ def tick(app,now=None,make_backup=True):
     run=None
     try:
         app.reload_config();app.clock=now
+        from image_policy import migrate
+        migrate(app)
         with app.db:
             run=app.db.execute('INSERT INTO runtime_runs(started_at,status,environment,integration_verified) VALUES(?,?,?,?)',(utcnow(),'running',app.environment,int(all(app.integration_ready(p) for p in ('douyin','xiaohongshu'))))).lastrowid
         if not app.setting('paused'):

@@ -1,0 +1,7 @@
+{
+ "project_source":"https://jumaarchitects.be/en/projects/villa-ha",
+ "reviewer":"Codex interactive visual inspection",
+ "not_provider_api_result":true,
+ "exclusions":[{"sha256_prefix":"f41bf0969444","reason":"餐桌与格栅画面同432afe4b78cb近似，保留一张避免凑数"}],
+ "notes":"只作为去冗余预筛。所有保留图片仍需真实AI理解和独立审核。媒介为实景摄影，禁止称为效果图。"
+}

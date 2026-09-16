@@ -25,22 +25,25 @@ class WorkflowTest(unittest.TestCase):
 
     def clear_fixture(self,platform='douyin'):
         """Replace the temporary project's images with freshly generated test artwork."""
-        from PIL import Image
-        (self.root/'TEST_ONLY.txt').write_text('PROVENANCE: test setup generated these solid-color test images. No third-party work is licensed.')
+        from fixtures import init_mock
+        mock=init_mock(self.root/'nine-fixture',count=1)
+        fixture=[a for a in mock.rows('assets') if a['project_id']=='mock-01']
+        mock.close()
+        (self.root/'TEST_ONLY.txt').write_text('Generated synthetic test diagrams only, never third-party authorization.')
+        ids=[]
         with self.os.db:
-            for i,a in enumerate(self.os.rows('assets')):
-                if a['project_id']!='villa-dr':continue
-                file=self.root/a['data']['path'];Image.new('RGB',(80,60),(30+i*10,90,150)).save(file)
-                a['data']['sha256']=hashlib.sha256(file.read_bytes()).hexdigest()
-                a['data']['source_url']='mock://generated-test-artwork'
-                a['data']['designer']='TEST GENERATOR';a['data']['visualizer']='TEST GENERATOR'
-                self.os.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(a['data']),a['id']))
-            for f in self.os.rows('facts'):
-                if f['project_id']=='villa-dr':
-                    f['data']['source']='mock://generated-test-artwork'
-                    self.os.db.execute('UPDATE facts SET data=? WHERE id=?',(dump(f['data']),f['id']))
+            self.os.db.execute('DELETE FROM assets WHERE project_id=?',('villa-dr',))
+            for a in fixture:
+                aid='test-'+a['id'];ids.append(aid)
+                shutil.copyfile(self.root/'nine-fixture'/a['data']['path'],self.root/a['data']['path'])
+                self.os.db.execute('INSERT INTO assets VALUES(?,?,?)',(aid,'villa-dr',dump(a['data'])))
+            project=next(p['data'] for p in self.os.rows('projects') if p['id']=='villa-dr')
+            for pl in ('douyin','xiaohongshu'):
+                d=self.os.latest(self.cid,pl)['data'];d.update(asset_ids=ids,cover_asset=ids[0])
+                project['template'][pl]=d;self.os.add_revision(self.cid,pl,d)
+            self.os.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project),'villa-dr'))
         row=next(r for r in self.os.rows('licenses') if r['project_id']=='villa-dr')
-        d=row['data']|{'status':'owned','licensor':'GENERATED_TEST_ARTWORK','verified_by':'TEST_SETUP','evidence_file':'TEST_ONLY.txt','platforms':[platform],'commercial':True,'public_distribution':True,'terms_compatible':True,'valid_from':'2020-01-01','expires_at':'2099-12-31'}
+        d=row['data']|{'asset_ids':ids,'status':'owned','licensor':'GENERATED_TEST_ARTWORK','verified_by':'TEST_SETUP','evidence_file':'TEST_ONLY.txt','platforms':[platform],'commercial':True,'public_distribution':True,'terms_compatible':True,'valid_from':'2020-01-01','expires_at':'2099-12-31'}
         with self.os.db:
             self.os.db.execute('UPDATE licenses SET data=? WHERE id=?',(dump(d),row['id']))
             a=self.os.account(platform)|{'history_verified':True,'platform_rules_verified':True}

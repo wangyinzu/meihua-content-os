@@ -46,16 +46,16 @@ def init_mock(target,base=ROOT,count=14):
                 raise ValueError('模拟项目ID与非测试素材冲突')
             continue
         ids=[]
-        for n in range(2):
+        for n in range(9):
             aid=f'{pid}-{n+1:02}';ids.append(aid)
             rng=random.Random(i*100+n)
-            im=Image.new('RGB',(360,240),(242,237,225));draw=ImageDraw.Draw(im)
-            for _ in range(35):
-                x,y=rng.randrange(340),rng.randrange(220)
-                draw.rectangle((x,y,min(359,x+rng.randrange(12,80)),min(239,y+rng.randrange(12,65))),fill=tuple(rng.randrange(40,220) for _ in range(3)))
-            draw.rectangle((0,0,359,26),fill=(255,255,255));draw.text((8,8),f'MOCK ONLY / GENERATED TEST {i+1:02}-{n+1}',fill=(0,0,0))
+            im=Image.new('RGB',(1600,1000),(242,237,225));draw=ImageDraw.Draw(im)
+            for _ in range(65):
+                x,y=rng.randrange(1500),rng.randrange(900)
+                draw.rectangle((x,y,min(1599,x+rng.randrange(60,400)),min(999,y+rng.randrange(60,300))),fill=tuple(rng.randrange(40,220) for _ in range(3)))
+            draw.rectangle((0,0,1599,26),fill=(255,255,255));draw.text((8,8),f'MOCK ONLY / GENERATED TEST {i+1:02}-{n+1}',fill=(0,0,0))
             path=target/'media'/f'{aid}.png';im.save(path)
-            seed['assets'].append({'id':aid,'project_id':pid,'data':{'path':f'media/{aid}.png','sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'dhash':dhash(path),'pixels':[360,240],'source_url':f'mock://generated/{aid}','public_status':'public_source','origin':'generated_test_fixture','rights_status':'simulation_only','asset_type':'mock_diagram','order':n,'quality_score':50,'used':False}})
+            seed['assets'].append({'id':aid,'project_id':pid,'data':{'path':f'media/{aid}.png','sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'dhash':dhash(path),'pixels':[1600,1000],'source_url':f'mock://generated/{aid}','public_status':'public_source','origin':'generated_test_fixture','rights_status':'simulation_only','asset_type':'mock_diagram','order':n,'quality_score':50,'used':False}})
         family='空间序列' if i%2==0 else '色块构成'
         obs=[{'fact_id':pid+':o1','text':'测试图由矩形色块构成，用于验证图片顺序与文案匹配。'}, {'fact_id':pid+':o2','text':'画面标注 MOCK ONLY，不代表真实建筑项目或商业案例。'}]
         for o in obs:seed['facts'].append({'id':o['fact_id'],'project_id':pid,'data':{'value':o['text'],'verified':True,'source':f'mock://generated/{pid}','evidence_type':'generated_test_fixture','asset_ids':ids}})

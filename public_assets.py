@@ -19,7 +19,7 @@ from fixtures import dhash
 
 AGENT = 'MeihuaContentOS-Research/1.0'
 DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com'],
-           'projects_per_run': 2, 'pages_per_source': 2, 'images_per_project': 8,
+           'projects_per_run': 2, 'pages_per_source': 4, 'images_per_project': 16,
            'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
 
 RESTRICTIONS = re.compile(r'禁止转载|不得转载|禁止商业使用|不得用于商业|付费授权|未经.{0,12}许可.{0,12}(?:不得|禁止)|'
@@ -43,7 +43,17 @@ class HTMLSourceAdapter:
     def parse(self,url,html):return Page(url,html)
 
 
-SOURCE_ADAPTERS = {'generic': HTMLSourceAdapter(), 'jumaarchitects.be': HTMLSourceAdapter(),
+class JumaSourceAdapter(HTMLSourceAdapter):
+    def parse(self,url,html):
+        page=Page(url,html)
+        # Prefer only original gallery URLs actually present in the page. Never
+        # invent image IDs or count alternate sizes/share-button URLs as assets.
+        originals=[u for u in page.images if '/project_images/image/' in urlsplit(u).path]
+        if originals:page.images=list(dict.fromkeys(originals))
+        return page
+
+
+SOURCE_ADAPTERS = {'generic': HTMLSourceAdapter(), 'jumaarchitects.be': JumaSourceAdapter(),
                    'www.archdaily.com': HTMLSourceAdapter(), 'www.dezeen.com': HTMLSourceAdapter()}
 
 
@@ -130,7 +140,7 @@ class Page(HTMLParser):
         if tag in ('title','h1'):self.capture=tag
         if tag=='a' and a.get('href'):
             link=urljoin(self.url,a['href']);self.links.append(link)
-            if re.search(r'\.(jpg|jpeg|png|webp)(\?|$)',link,re.I):self.images.append(link)
+            if re.search(r'\.(jpg|jpeg|png|webp)$',urlsplit(link).path,re.I):self.images.append(link)
         if tag in ('img','source'):
             for k in ('src','data-src','data-original','data-lazy-src'):
                 if a.get(k):self.images.append(urljoin(self.url,a[k]))
@@ -180,17 +190,26 @@ def ingest(app,client,url,config):
         restrict_source(app,source,'explicit_prohibition',restriction.group(0))
         return {'status':'restricted_source','source':source}
     for row in app.rows('projects'):
-        if canonical(row['data'].get('source',''))==source and row['data'].get('public_collection'):
+        if canonical(row['data'].get('source',''))==source and row['data'].get('public_collection') and not config.get('replenish'):
             return {'status':'duplicate_project','project_id':row['id']}
     if not page.label:raise ValueError('missing_page_title')
     pid='web-'+hashlib.sha256(source.encode()).hexdigest()[:12]
     # Existing research such as Villa DR keeps its facts and identity.
     existing=next((p for p in app.rows('projects') if canonical(p['data'].get('source',''))==source),None)
     if existing:pid=existing['id']
-    candidates=[];seen=set();old={a['data']['sha256'] for a in app.rows('assets')}
+    if config.get('replenish') and existing and len(set(page.images))<9:
+        from image_policy import assess
+        known=assess(app,[a for a in app.rows('assets') if a['project_id']==pid],pid)
+        if known['effective_count']>=len(set(page.images)):
+            return {'status':'insufficient_project_complete_known_views','project_id':pid,'source':source,'discovered_images':len(set(page.images))}
+    if config.get('replenish') and not existing and len(set(page.images))<9:
+        return {'status':'rejected_page_image_count','source':source,'discovered_images':len(set(page.images)),'candidate_state':'rejected_insufficient_images'}
+    known_urls={canonical(a['data'].get('source_url','')) for a in app.rows('assets') if (app.root/a['data'].get('path','')).is_file()}
+    candidates=[];download_errors=[];seen=set();old={a['data']['sha256'] for a in app.rows('assets')}
     for image_url in dict.fromkeys(page.images):
-        if len(candidates)>=config['images_per_project']*3:break
+        if len(candidates)>=min(12,config['images_per_project']):break
         if urlsplit(image_url).scheme!='https':continue
+        if canonical(image_url) in known_urls:continue
         try:
             image_final,mime,data=client.get(image_url,12_000_000)
             if mime not in ('image/jpeg','image/png','image/webp'):continue
@@ -202,9 +221,12 @@ def ingest(app,client,url,config):
                 im.verify()
             seen.add(sha)
             candidates.append((w*h,w,h,sha,image_final,data,mime))
-        except Exception:continue
+        except Exception as exc:
+            download_errors.append({'url':image_url,'reason':str(exc)[:160]})
+            if 'budget_exhausted' in str(exc):break
+            continue
     candidates.sort(reverse=True,key=lambda x:x[0])
-    assets=[];fingerprints=[]
+    assets=[];fingerprints=[a['data']['dhash'] for a in app.rows('assets') if a['project_id']==pid and a['data'].get('dhash')]
     for _,w,h,sha,image_url,data,mime in candidates:
         ext={'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp'}[mime]
         path=app.root/'media'/(sha+ext);path.parent.mkdir(exist_ok=True);path.write_bytes(data)
@@ -219,7 +241,7 @@ def ingest(app,client,url,config):
             'asset_type':'public_web_image_unclassified','order':len(assets),'quality_score':min(95,60+w*h/200000),
             'original_bytes_preserved':True,'used':False}})
         if len(assets)>=config['images_per_project']:break
-    if not assets:return {'status':'no_new_hd_images','source':source}
+    if not assets:return {'status':'no_new_hd_images','project_id':pid,'source':source,'download_errors':download_errors}
     fid=pid+':source_page_title'
     text='公开来源页面标题：'+page.label+'。'
     project=existing['data'] if existing else {'name':page.label,'topic':'建筑作品研究','topic_family':'公开建筑作品',
@@ -228,11 +250,20 @@ def ingest(app,client,url,config):
         'attribution':'MOCK 测试稿｜公开建筑图片研究资料，实景/效果图类别待核验；非公司业绩展示。来源：'+source,
         'source':source}
     if not existing:project['title']='建筑作品'+pid[-4:]+' X 空间阅读'
+    page_text=' '.join(page.text)
+    medium='photography' if re.search(r'Pictures\s*©|Photography\s*[:©]',page_text,re.I) else ('rendering' if re.search(r'visuali[sz]ation|spectrum|rendering',page_text,re.I) else 'unverified')
+    if not existing and medium!='unverified':
+        project['medium']=medium
+        label='实景摄影' if medium=='photography' else '建筑效果图'
+        project['attribution']='MOCK 内部研究｜'+label+'；第三方项目，非美华建设业绩。来源：'+source
     project.update(public_collection=True,public_collection_at=utcnow(),test_only=True,company_participation=False)
     # New image selection gets a new revision; prior approvals cannot apply to it.
     if existing and project.get('template'):
         for draft in project['template'].values():
-            draft.update(asset_ids=[a['id'] for a in assets],cover_asset=assets[0]['id'],generation_mode='mock_public_asset_composition')
+            combined=[a for a in app.rows('assets') if a['project_id']==pid]+assets
+            from image_policy import assess
+            selected=assess(app,combined,pid)['accepted_ids'][:14]
+            draft.update(asset_ids=selected,cover_asset=selected[0] if selected else None,generation_mode='mock_public_asset_composition')
             if 'MOCK' not in draft['attribution']:draft['attribution']='MOCK 内部测试研究｜'+draft['attribution']
     with app.db:
         app.db.execute('INSERT INTO projects VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',(pid,dump(project)))
@@ -241,12 +272,15 @@ def ingest(app,client,url,config):
                 'source':source,'evidence_type':'page_title_only','observed_at':utcnow()})))
         for a in assets:app.db.execute('INSERT OR IGNORE INTO assets VALUES(?,?,?)',(a['id'],pid,dump(a['data'])))
         app.event('public_assets_collected',{'project_id':pid,'images':len(assets),'mode':'mock_only','source':source})
-    return {'status':'imported','project_id':pid,'source':source,'images':len(assets),'pixels':[a['data']['pixels'] for a in assets]}
+    return {'status':'imported','project_id':pid,'source':source,'images':len(assets),'pixels':[a['data']['pixels'] for a in assets],'download_errors':download_errors}
 
 
 def collect(app,client=None,force=False):
     if app.environment!='mock':raise ValueError('public_collection_test_only')
     config=DEFAULT|app.config.get('public_collection',{})
+    config['images_per_project']=max(16,config['images_per_project'])
+    config['pages_per_source']=max(4,config['pages_per_source'])
+    config['replenish']=True
     if not config['enabled']:return {'status':'disabled'}
     today=utcnow()[:10]
     if not force and app.setting('public_collection_day')==today:return {'status':'already_attempted'}
@@ -261,7 +295,13 @@ def collect(app,client=None,force=False):
                 if imported>=min(4,config['projects_per_run']):break
                 try:
                     result=ingest(app,client,url,config);results.append(result)
-                    imported+=int(result['status']=='imported')
+                    if result.get('project_id'):
+                        from image_policy import assess
+                        check=assess(app,[a for a in app.rows('assets') if a['project_id']==result['project_id']],result['project_id'])
+                        result['image_check']=check
+                        result['candidate_state']='pending_semantic_review' if check['effective_count']>=9 else 'rejected_insufficient_images'
+                        imported+=int(check['effective_count']>=9)
+                    # Insufficient projects do not consume the successful-candidate quota.
                 except Exception as e:results.append({'source':url,'status':'skipped','reason':type(e).__name__})
         except Exception as e:results.append({'source':source,'status':'skipped','reason':type(e).__name__})
         if imported>=min(4,config['projects_per_run']):break

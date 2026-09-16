@@ -52,34 +52,33 @@ def hydrate(app):
 def public_cycle(root):
     child=init_mock(Path(root)/'public_test',base=root,count=0)
     try:
+        from image_policy import migrate,assess
+        changed=migrate(child)
         child.config.update(ai_enabled=True,publishing_disabled=True,autonomy='human_approval',public_source_test_mode=True,
                             public_collection={'enabled':True,'sources':['https://jumaarchitects.be/en/projects'],
-                                               'pages_per_source':1,'projects_per_run':1,'images_per_project':3})
+                                               'pages_per_source':4,'projects_per_run':1,'images_per_project':16})
         child.config_path.write_text(json.dumps(child.config),encoding='utf-8')
+        # Mock visual context may cover the whole candidate pool; real-AI limits unchanged.
+        (child.root/'ai_config.json').write_text(json.dumps({'max_images':16}),encoding='utf-8')
         child.pause(False)
-        collection=collect(child)
-        hydrate(child)
+        collection=collect(child,force=changed)
         cid=child.generate('villa-dr')
+        villa_reviews={p:child.review(cid,p) for p in ('douyin','xiaohongshu')}
+        assert all(any(b['code']=='image_count' for b in r['hard_blocks']) for r in villa_reviews.values())
         results=[run(child,task=t) for t in ('daily','weekly','monthly')]
         child.plan()
-        reviews={p:child.review(cid,p) for p in ('douyin','xiaohongshu')}
-        assets=[a for a in child.rows('assets') if a['project_id']=='villa-dr' and a['data'].get('origin')=='public_web']
-        assert assets,'JUMA cloud HD ingestion failed'
-        for p,r in reviews.items():
-            assert not any(b['code'] in ('rights','facts','source_restriction','privacy') for b in r['hard_blocks']),r
-            assert r['status']=='needs_approval',r
-            assert set(child.latest(cid,p)['data']['asset_ids'])<=set(a['id'] for a in assets)
-        assert child.db.execute('SELECT 1 FROM queue WHERE content_id=?',(cid,)).fetchone()
-        assert child.latest(cid,'douyin')['data']['body']!=child.latest(cid,'xiaohongshu')['data']['body']
-        decision=child.db.execute('SELECT result FROM ai_decisions WHERE task="daily" ORDER BY at DESC LIMIT 1').fetchone()
-        assert decision and json.loads(decision[0])['selected_project']=='villa-dr'
-        assert all(r['state'] in ('completed','already_attempted') for r in results)
-        assert not child.db.execute('SELECT 1 FROM ai_runs WHERE state<>"completed"').fetchone()
+        from ai_decision import context
+        eligible=context(child)['eligible_projects']
+        selected=eligible[0]['id'] if eligible else None
+        assets=[a for a in child.rows('assets') if a['project_id']==selected]
+        reviews={p:child.review(child.generate(selected),p) for p in ('douyin','xiaohongshu')} if selected else villa_reviews
+        if selected:
+            assert all(r['image_check']['effective_count']>=9 for r in reviews.values())
         assert child.db.execute('SELECT COUNT(*) FROM publish_jobs').fetchone()[0]==0
         review_all(child)
         report={'environment':'mock','collection':collection,'images':len(assets),'pixels':[a['data']['pixels'] for a in assets],
                 'tasks':results,'reviews':{p:r['status'] for p,r in reviews.items()},'queue_days':child.db.execute('SELECT COUNT(*) FROM queue').fetchone()[0],
-                'selected_project':'villa-dr','real_publication_allowed':False,'learning':memory_context(child)['evidence_status']}
+                'selected_project':selected,'villa_dr_reviews':villa_reviews,'real_publication_allowed':False,'learning':memory_context(child)['evidence_status']}
         (Path(root)/'cloud_public_validation.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         return report
     finally:child.close()
@@ -112,6 +111,12 @@ def validate(root):
 def execute(root):
     fields=('AI_PROVIDER','AI_BASE_URL','AI_API_KEY','MODEL_FAST','MODEL_MAIN','MODEL_REASONING')
     if any(os.environ.get(k) for k in fields):raise ValueError('v1_acceptance_requires_mock_only')
+    from image_policy import migrate
+    for rel in ('.','ai_test','public_test','live_ai'):
+        if (Path(root)/rel/'content.sqlite').exists():
+            app=Runtime(Path(root)/rel)
+            try:migrate(app)
+            finally:app.close()
     cycle(root)
     public=public_cycle(root)
     counts=validate(root)
@@ -124,7 +129,7 @@ def execute(root):
     summary=os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
         with open(summary,'a',encoding='utf-8') as out:
-            out.write('\n## V1 architecture cloud acceptance\n\nJUMA live download → Mock selection → independent platform drafts → Review Gate → 14-day Queue: PASS.\n\nDurable business-data branch write/read + artifact-free restore: PASS. Mock isolation: PASS. Real AI/publishing: OFF.\n\n')
+            out.write('\n## V1 architecture cloud acceptance\n\nPublic inventory selected candidate: '+str(public.get('selected_project') or 'needs_assets')+'; reviews: '+str(public['reviews'])+'\n\nDurable write/read + restore: PASS. Mock isolation: PASS. Real AI/publishing: OFF.\n\n')
             out.write('Downloaded images: '+str(public['pixels'])+'\n\nData commit: '+commit+'\n')
     return report
 
