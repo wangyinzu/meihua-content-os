@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from datetime import timedelta
 from content_os import dump, digest
 from pipeline import iso
+from upstream_errors import SupplierUpstreamError, is_upstream_failure, classify_id_mismatch
 
 
 class AIUnavailable(RuntimeError): pass
@@ -88,7 +89,12 @@ class ResponsesAdapter:
             raw=response.read(2_000_001)
         if len(raw)>2_000_000:raise AIUnavailable('response_too_large')
         from responses_decoder import decode_response
-        return decode_response(raw,content_type)
+        try:
+            return decode_response(raw,content_type)
+        except ValueError as exc:
+            if classify_id_mismatch(raw,content_type,exc):
+                raise SupplierUpstreamError() from None
+            raise
 
     def call(self, task, tier, context, now, instruction, images=None, critical=False, **options):
         images=images or []
@@ -120,8 +126,16 @@ class ResponsesAdapter:
         models=[primary]+[x.strip() for x in os.environ.get('MODEL_'+tier.upper()+'_FALLBACK','').split(',') if x.strip()]
         if self.config.get('primary_only'):models=[primary]
         call_ids=[]
-        for attempt in range(self.config['maximum_attempts']):
-            model=models[min(attempt,len(models)-1)]
+        upstream_retries=0;upstream_model=None
+        for attempt in range(max(self.config['maximum_attempts'],3)):
+            model=upstream_model or models[min(attempt,len(models)-1)]
+            if attempt and admission:
+                # Re-evaluate time, token and cost limits after every backoff.
+                try:
+                    admission=plan(self.app,ALIASES.get(task,task),tier,provider,model,instruction,context,images,self.config,opts)
+                except GuardBlocked as e:raise AIUnavailable(str(e)) from None
+                self.config['max_output_tokens']=admission['max_output_tokens']
+                now=admission['now']
             reserve=len(raw.encode())+len(instruction.encode())+image_count*self.config['image_token_reserve']+self.config['max_output_tokens']
             price=self.config['prices_per_million'].get(model)
             if price and any(type(price.get(k)) not in (int,float) or not math.isfinite(price[k]) or price[k]<0 for k in ('input','output')):raise AIUnavailable('invalid_ai_price')
@@ -171,6 +185,7 @@ class ResponsesAdapter:
                 with self.app.db:self.app.db.execute('UPDATE ai_call_details SET reasoning_tokens=?,latency_ms=?,cost_source=? WHERE call_id=?',(rt,elapsed,cost_source,cid))
                 with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="received",input_tokens=?,output_tokens=?,cost=? WHERE id=?',(it,ot,cost,cid))
                 if admission and ((cost is not None and cost>admission['max_cost']) or (it is not None and it>admission['estimated_input_tokens']) or (ot is not None and ot>admission['max_output_tokens'])):raise AIUnavailable('returned_usage_exceeds_guard')
+                if is_upstream_failure(result):raise SupplierUpstreamError()
                 if result.get('status')!='completed':raise AIUnavailable('model_response_incomplete')
                 text=''.join(c.get('text','') for item in result.get('output',[]) if item.get('type')=='message' for c in item.get('content',[]) if c.get('type')=='output_text')
                 if os.environ.get('AI_API_KEY') and os.environ['AI_API_KEY'] in text:raise AIUnavailable('secret_echo_rejected')
@@ -182,8 +197,14 @@ class ResponsesAdapter:
                 return value,call_ids
             except Exception as exc:
                 with self.app.db:self.app.db.execute('UPDATE ai_call_details SET latency_ms=? WHERE call_id=?',(round((time.monotonic()-started)*1000),cid))
-                code=('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__)
+                code='upstream_error' if isinstance(exc,SupplierUpstreamError) else (('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__))
                 with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=? WHERE id=?',(code,cid))
+                if isinstance(exc,SupplierUpstreamError):
+                    if upstream_retries>=2 or attempt>=2:raise AIUnavailable(code) from None
+                    upstream_model=model
+                    self.sleep(2**upstream_retries)
+                    upstream_retries+=1
+                    continue
                 # Never persist server error bodies, request headers or exceptions with secrets.
                 retry=isinstance(exc,urllib.error.HTTPError) and (exc.code==429 or 500<=exc.code<600)
                 retry=retry or (not isinstance(exc,urllib.error.HTTPError) and isinstance(exc,(TimeoutError,urllib.error.URLError)))
