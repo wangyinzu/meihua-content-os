@@ -57,6 +57,7 @@ jobs:
           LIVE_AI_RESUME_BUDGET_10: '1'
           LIVE_AI_PREPARATION_FIX: '1'
           LIVE_AI_REVIEW_ONLY: '1'
+          LIVE_AI_REVIEW_EDITS: '1'
           AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[],"weekly":[],"monthly":[]}'
           MAX_AI_CALLS_PER_HOUR: '10'
           MAX_AI_CALLS_PER_DAY: '30'
