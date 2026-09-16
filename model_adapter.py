@@ -110,6 +110,7 @@ class ResponsesAdapter:
                 admission=plan(self.app,ALIASES.get(task,task),tier,provider,primary,instruction,context,images,self.config,opts)
                 reuse=cached(self.app,admission)
                 if reuse:return reuse
+                if opts.get('cache_only'):raise AIUnavailable('required_cached_result_missing_or_changed')
             except GuardBlocked as e:raise AIUnavailable(str(e)) from None
             self.config['max_output_tokens']=admission['max_output_tokens']
             now=admission['now']

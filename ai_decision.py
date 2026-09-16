@@ -138,7 +138,7 @@ def run(app, now=None, adapter=None, task='daily', retry=False, resume_scope=Non
     period=local.strftime('%Y-%m-%d' if task=='daily' else '%G-W%V' if task=='weekly' else '%Y-%m')
     key=f'{app.environment}:{task}:{period}'
     if resume_scope is not None:
-        if resume_scope not in ('authorized-budget-10','authorized-budget-10-preparation') or retry:raise AIUnavailable('invalid_resume_scope')
+        if resume_scope not in ('authorized-budget-10','authorized-budget-10-preparation','authorized-review-frequency') or retry:raise AIUnavailable('invalid_resume_scope')
         key+=':'+resume_scope
     if retry:
         prior=app.db.execute('SELECT state FROM ai_runs WHERE key=?',(key,)).fetchone()

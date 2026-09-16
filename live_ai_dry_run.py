@@ -90,9 +90,11 @@ def execute(root):
         sse_retry=os.environ.get('LIVE_AI_RETRY_SSE_FIX')=='1'
         budget_resume=os.environ.get('LIVE_AI_RESUME_BUDGET_10')=='1'
         preparation_fix=budget_resume and os.environ.get('LIVE_AI_PREPARATION_FIX')=='1'
+        review_only=preparation_fix and os.environ.get('LIVE_AI_REVIEW_ONLY')=='1'
         authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1' or sse_retry or budget_resume
         retry_marker='budget_10_resume_attempted' if budget_resume else ('sse_input_fix_attempted' if sse_retry else 'json_input_fix_attempted')
         if preparation_fix:retry_marker='budget_10_preparation_fix_attempted'
+        if review_only:retry_marker='frequency_review_only_attempted'
         if app.db.execute('SELECT 1 FROM ai_calls').fetchone() and not authorized_retry:raise ValueError('dry_run_already_attempted_manual_review_required')
         if authorized_retry:
             if app.setting(retry_marker):raise ValueError('json_input_fix_already_attempted')
@@ -113,6 +115,8 @@ def execute(root):
                 def call(self,task,*args,**kwargs):
                     self.upstream_attempt_limit=2 if task=='editor' else 3
                     if task=='editor':kwargs['force_regenerate']=not preparation_fix
+                    if review_only and task in ('screen','editor'):
+                        kwargs.update(cache_only=True,force_regenerate=False)
                     if task in ('editor','review'):
                         args=list(args)
                         args[3]=preparation_instruction(task,args[3])
@@ -125,6 +129,7 @@ def execute(root):
                 'real_publishing_enabled':False,'supplier_cap_usd':5,'cost_status':'unknown_until_supplier_billing_verified'}
         if budget_resume:report['dry_run_total_cap_usd']=10
         scope=('authorized-budget-10-preparation' if preparation_fix else 'authorized-budget-10') if budget_resume else None
+        if review_only:scope='authorized-review-frequency'
         daily=run(app,now,adapter=adapter,retry=authorized_retry and not budget_resume,resume_scope=scope);report['daily']=daily
         if daily['state']!='completed':return report
         decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(daily['decision_id'],)).fetchone()

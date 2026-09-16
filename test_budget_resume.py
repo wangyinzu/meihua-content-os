@@ -8,6 +8,30 @@ from upstream_errors import SupplierUpstreamError
 
 
 class BudgetResumeTests(UpstreamTests):
+    def test_formal_default_frequency_limits(self):
+        ResponsesAdapter(self.app)
+        p={'now':datetime(2026,9,16,10,tzinfo=timezone.utc),'estimated_cost':.5}
+        for i in range(30):
+            # Twenty older calls in this Shanghai day; ten within the last hour.
+            at='2026-09-16T08:00:00+00:00' if i<20 else '2026-09-16T09:30:00+00:00'
+            if i==29:check_budget(self.app,p,self.config)
+            self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,input_tokens,output_tokens,cost,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (str(i),at,'production','openai_compatible','main','editor','x','completed',1,1,0,2,0))
+        self.app.db.commit()
+        with self.assertRaisesRegex(GuardBlocked,'rate_limit_hour'):check_budget(self.app,p,self.config)
+        p['now']=datetime(2026,9,16,11,tzinfo=timezone.utc)
+        with self.assertRaisesRegex(GuardBlocked,'rate_limit_day'):check_budget(self.app,p,self.config)
+    def test_cache_only_reuses_and_refuses_changed_input(self):
+        calls=[]
+        def reply(*args):
+            calls.append(1)
+            return {'status':'completed','usage':{'input_tokens':1,'output_tokens':1},'output':[{'type':'message','content':[{'type':'output_text','text':'{"ok":true}'}]}]}
+        adapter=ResponsesAdapter(self.app,transport=reply)
+        prior=adapter.call('editor','main',{},self.now,'JSON')
+        self.assertEqual(prior,adapter.call('editor','main',{},self.now,'JSON',cache_only=True))
+        with self.assertRaisesRegex(AIUnavailable,'required_cached_result_missing_or_changed'):
+            adapter.call('editor','main',{'changed':True},self.now,'JSON',cache_only=True)
+        self.assertEqual(len(calls),1)
     def test_preparation_scope_preserves_hard_rules(self):
         from live_ai_dry_run import preparation_instruction
         self.assertEqual(preparation_instruction('screen','original'),'original')

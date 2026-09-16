@@ -119,7 +119,7 @@ def check_budget(app,p,config):
     now=p['now'];local=now.astimezone(SHANGHAI)
     starts={'hour':now-timedelta(hours=1),'day':local.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)}
     starts['week']=starts['day']-timedelta(days=local.weekday())
-    for name,key,default in [('hour','MAX_AI_CALLS_PER_HOUR',6),('day','MAX_AI_CALLS_PER_DAY',8)]:
+    for name,key,default in [('hour','MAX_AI_CALLS_PER_HOUR',10),('day','MAX_AI_CALLS_PER_DAY',30)]:
         count=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts[name].isoformat())).fetchone()[0]
         if count>=number(key,default,True):raise GuardBlocked('rate_limit_'+name)
     for name in ('day','week'):
