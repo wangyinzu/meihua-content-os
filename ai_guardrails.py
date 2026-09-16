@@ -113,6 +113,9 @@ def cached(app,p):
 
 
 def check_budget(app,p,config):
+    total_cap=config.get('dry_run_total_cost',5)
+    if type(total_cap) not in (int,float) or not math.isfinite(total_cap) or not 0<total_cap<=10:
+        raise GuardBlocked('invalid_dry_run_total_budget')
     now=p['now'];local=now.astimezone(SHANGHAI)
     starts={'hour':now-timedelta(hours=1),'day':local.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)}
     starts['week']=starts['day']-timedelta(days=local.weekday())
@@ -121,12 +124,12 @@ def check_budget(app,p,config):
         if count>=number(key,default,True):raise GuardBlocked('rate_limit_'+name)
     for name in ('day','week'):
         cap=config.get('daily_cost' if name=='day' else 'weekly_cost')
-        if type(cap) not in (int,float) or not math.isfinite(cap) or not 0<cap<=5:raise GuardBlocked('remaining_budget_unknown')
+        if type(cap) not in (int,float) or not math.isfinite(cap) or not 0<cap<=total_cap:raise GuardBlocked('remaining_budget_unknown')
         spent=app.db.execute('SELECT SUM(COALESCE(cost,reserved_cost,0)),SUM(CASE WHEN cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts[name].isoformat())).fetchone()
         if spent[1] or (spent[0] or 0)+p['estimated_cost']>cap:raise GuardBlocked('budget_blocked_'+name)
     # This dry-run allocation is cumulative, not reset by day/week boundaries.
     total=app.db.execute('SELECT SUM(COALESCE(cost,reserved_cost,0)),SUM(CASE WHEN cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE environment=?',(app.environment,)).fetchone()
-    if total[1] or (total[0] or 0)+p['estimated_cost']>5:raise GuardBlocked('budget_blocked_total')
+    if total[1] or (total[0] or 0)+p['estimated_cost']>total_cap:raise GuardBlocked('budget_blocked_total')
 
 
 def reserve(app,cid,p):

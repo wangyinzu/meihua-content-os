@@ -17,7 +17,7 @@ class CapturedResponse(ObservedResponse):
 
 
 def main():
-    os.environ['LIVE_AI_RETRY_SSE_FIX']='1'
+    if os.environ.get('LIVE_AI_RESUME_BUDGET_10')!='1':os.environ['LIVE_AI_RETRY_SSE_FIX']='1'
     root=Path('runtime');captures=[];original=urllib.request.build_opener
     class Capture:
         def __init__(self,opener):self.opener=opener

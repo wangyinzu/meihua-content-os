@@ -75,8 +75,9 @@ def execute(root):
     try:
         schema(app)
         sse_retry=os.environ.get('LIVE_AI_RETRY_SSE_FIX')=='1'
-        authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1' or sse_retry
-        retry_marker='sse_input_fix_attempted' if sse_retry else 'json_input_fix_attempted'
+        budget_resume=os.environ.get('LIVE_AI_RESUME_BUDGET_10')=='1'
+        authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1' or sse_retry or budget_resume
+        retry_marker='budget_10_resume_attempted' if budget_resume else ('sse_input_fix_attempted' if sse_retry else 'json_input_fix_attempted')
         if app.db.execute('SELECT 1 FROM ai_calls').fetchone() and not authorized_retry:raise ValueError('dry_run_already_attempted_manual_review_required')
         if authorized_retry:
             if app.setting(retry_marker):raise ValueError('json_input_fix_already_attempted')
@@ -85,15 +86,32 @@ def execute(root):
             with app.db:app.db.execute('INSERT INTO settings VALUES(?,?)',(retry_marker,'true'))
             app.ai_call_options['force_regenerate']=True
 
+        adapter=None
+        if budget_resume:
+            config=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'))
+            config.update(dry_run_total_cost=10,daily_cost=10,weekly_cost=10)
+            (app.root/'ai_config.json').write_text(dump(config),encoding='utf-8')
+            # Keep supplier_enforced_total_usd factual: the supplier-side setting
+            # has not been changed here. Its smaller cap may still reject calls.
+            app.ai_call_options['force_regenerate']=False
+            class ResumeAdapter(ResponsesAdapter):
+                def call(self,task,*args,**kwargs):
+                    self.upstream_attempt_limit=2 if task=='editor' else 3
+                    if task=='editor':kwargs['force_regenerate']=True
+                    return super().call(task,*args,**kwargs)
+            adapter=ResumeAdapter(app)
+            with app.db:app.event('temporary_dry_run_budget',{'total_cap':10,'prior_cap':5,'publishing_enabled':False})
+
         report={'provider_label':'万闪X20','provider':os.environ['AI_PROVIDER'],'base_url':os.environ['AI_BASE_URL'],
                 'model_config':{x:os.environ.get('MODEL_'+x.upper()) for x in ('fast','main','reasoning')},
                 'real_publishing_enabled':False,'supplier_cap_usd':5,'cost_status':'unknown_until_supplier_billing_verified'}
-        daily=run(app,now,retry=authorized_retry);report['daily']=daily
+        if budget_resume:report['dry_run_total_cap_usd']=10
+        daily=run(app,now,adapter=adapter,retry=authorized_retry and not budget_resume,resume_scope='authorized-budget-10' if budget_resume else None);report['daily']=daily
         if daily['state']!='completed':return report
         decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(daily['decision_id'],)).fetchone()
         result=json.loads(decision[0]);report['decision']=result
         if not result.get('selected_project') or not result.get('independent_review',{}).get('approved'):return report
-        report['strategy_analysis']=run(app,now,task='weekly')
+        report['strategy_analysis']={'state':'insufficient_data','reason':'no_real_published_performance'} if budget_resume else run(app,now,task='weekly')
         cid='MH-'+result['selected_project'].upper()
         report['review']={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
         report['preview']={p:app.latest(cid,p)['data'] for p in ('douyin','xiaohongshu')}

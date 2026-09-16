@@ -132,11 +132,14 @@ def save_decision(app, task, data, result, calls, now):
     return ident
 
 
-def run(app, now=None, adapter=None, task='daily', retry=False):
+def run(app, now=None, adapter=None, task='daily', retry=False, resume_scope=None):
     now=now or datetime.now(timezone.utc);schema(app)
     local=now.astimezone(timezone(timedelta(minutes=app.config['timezone_offset_minutes'])))
     period=local.strftime('%Y-%m-%d' if task=='daily' else '%G-W%V' if task=='weekly' else '%Y-%m')
     key=f'{app.environment}:{task}:{period}'
+    if resume_scope is not None:
+        if resume_scope!='authorized-budget-10' or retry:raise AIUnavailable('invalid_resume_scope')
+        key+=':'+resume_scope
     if retry:
         prior=app.db.execute('SELECT state FROM ai_runs WHERE key=?',(key,)).fetchone()
         count=app.db.execute('SELECT COUNT(*) FROM ai_runs WHERE key LIKE ?',(key+':attempt:%',)).fetchone()[0]

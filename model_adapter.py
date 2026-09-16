@@ -126,6 +126,8 @@ class ResponsesAdapter:
         models=[primary]+[x.strip() for x in os.environ.get('MODEL_'+tier.upper()+'_FALLBACK','').split(',') if x.strip()]
         if self.config.get('primary_only'):models=[primary]
         call_ids=[]
+        attempt_limit=getattr(self,'upstream_attempt_limit',3)
+        if type(attempt_limit) is not int or not 1<=attempt_limit<=3:raise AIUnavailable('invalid_upstream_attempt_limit')
         upstream_retries=0;upstream_model=None
         for attempt in range(max(self.config['maximum_attempts'],3)):
             model=upstream_model or models[min(attempt,len(models)-1)]
@@ -200,7 +202,7 @@ class ResponsesAdapter:
                 code='upstream_error' if isinstance(exc,SupplierUpstreamError) else (('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__))
                 with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=? WHERE id=?',(code,cid))
                 if isinstance(exc,SupplierUpstreamError):
-                    if upstream_retries>=2 or attempt>=2:raise AIUnavailable(code) from None
+                    if upstream_retries>=2 or attempt+1>=attempt_limit:raise AIUnavailable(code) from None
                     upstream_model=model
                     self.sleep(2**upstream_retries)
                     upstream_retries+=1
