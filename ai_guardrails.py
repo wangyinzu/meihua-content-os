@@ -114,7 +114,7 @@ def cached(app,p):
 
 def check_budget(app,p,config):
     total_cap=config.get('dry_run_total_cost',5)
-    if type(total_cap) not in (int,float) or not math.isfinite(total_cap) or not 0<total_cap<=10:
+    if type(total_cap) not in (int,float) or not math.isfinite(total_cap) or not 0<total_cap<=20:
         raise GuardBlocked('invalid_dry_run_total_budget')
     now=p['now'];local=now.astimezone(SHANGHAI)
     starts={'hour':now-timedelta(hours=1),'day':local.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)}

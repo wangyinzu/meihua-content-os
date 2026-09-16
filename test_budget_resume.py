@@ -65,9 +65,36 @@ class BudgetResumeTests(UpstreamTests):
         config=dict(self.config,dry_run_total_cost=10,daily_cost=10,weekly_cost=10)
         check_budget(self.app,p,config)
         with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):
-            check_budget(self.app,p,dict(config,dry_run_total_cost=11))
+            check_budget(self.app,p,dict(config,dry_run_total_cost=21))
         p['estimated_cost']=6
         with self.assertRaisesRegex(GuardBlocked,'budget_blocked'):check_budget(self.app,p,config)
+    def test_twenty_cap_preserves_prior_reservations(self):
+        ResponsesAdapter(self.app)
+        self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            ('prior',self.now.isoformat(),'production','openai_compatible','main','editor','x','unknown',1,10))
+        self.app.db.commit()
+        config=dict(self.config,dry_run_total_cost=20,daily_cost=20,weekly_cost=20)
+        p={'now':self.now,'estimated_cost':10}
+        check_budget(self.app,p,config)
+        p['estimated_cost']=10.01
+        with self.assertRaisesRegex(GuardBlocked,'budget_blocked'):check_budget(self.app,p,config)
+    def test_appearance_only_edits_reuse_evidence(self):
+        import json,copy
+        from pathlib import Path
+        from live_ai_dry_run import apply_verified_review_edits
+        draft={'title':'浅色砖面 X 暖光入室','body':'浅色砖面先收住建筑轮廓。两侧柔和的透光表面提亮背景',
+               'asset_ids':['a'],'cover_asset':'a','fact_ids':['f'],'source_url':'source',
+               'attribution':'credit','hashtags':['建筑'],'rule_version':'v1'}
+        value={'platforms':{p:copy.deepcopy(draft) for p in ('douyin','xiaohongshu')},
+               'visual_analysis':'横向与竖向砌筑纹理，两侧透光表面'}
+        before=copy.deepcopy(value)
+        revised=apply_verified_review_edits(value,appearance_only=True)
+        self.assertEqual(value,before)
+        self.assertEqual(revised['platforms']['douyin']['title'],'浅色横竖纹理 X 暖光入室')
+        self.assertIn('浅色墙面上的横竖纹理',revised['platforms']['douyin']['body'])
+        self.assertNotIn('砌筑',json.dumps(revised,ensure_ascii=False))
+        self.assertNotIn('透光',json.dumps(revised,ensure_ascii=False))
+        self.assertEqual(revised,apply_verified_review_edits(revised,appearance_only=True))
     def test_continuation_only_two_attempts(self):
         calls=[]
         def fail(*args):calls.append(1);raise SupplierUpstreamError()

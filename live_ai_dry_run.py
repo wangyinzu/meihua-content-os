@@ -24,10 +24,18 @@ If selected_project is null, platforms must be an empty object, not per-platform
 Review draft quality and evidence independently; do not require publication approval before preparing its own draft.'''
 
 
-def apply_verified_review_edits(result):
+def apply_verified_review_edits(result, appearance_only=False):
     """Exact editorial edits requested by review cbf529; no model regeneration."""
     substitutions={'浅色石质台面':'浅色台面','浅色石材':'浅色表面',
                    '浅色砖面':'浅色砌筑肌理','工作区域':'窗边桌面区域'}
+    if appearance_only:
+        substitutions.update({
+            '浅色砌筑肌理先收住建筑轮廓':'浅色墙面上的横竖纹理先收住建筑轮廓',
+            '浅色砌筑肌理保持了完整的体量感，横向与竖向纹理带来细微变化':'浅色墙面呈现横向与竖向排列的纹理，带来细微变化',
+            '浅色砌筑肌理':'浅色横竖纹理',
+            '横向与竖向砌筑纹理':'横向与竖向排列的纹理',
+            '两侧柔和的透光表面':'两侧发亮的浅色表面',
+            '两侧透光表面':'两侧发亮的浅色表面'})
     def edit(value):
         if isinstance(value,str):
             for before,after in substitutions.items():value=value.replace(before,after)
@@ -110,11 +118,14 @@ def execute(root):
         preparation_fix=budget_resume and os.environ.get('LIVE_AI_PREPARATION_FIX')=='1'
         review_only=preparation_fix and os.environ.get('LIVE_AI_REVIEW_ONLY')=='1'
         review_edits=review_only and os.environ.get('LIVE_AI_REVIEW_EDITS')=='1'
+        budget_twenty=review_edits and os.environ.get('LIVE_AI_RESUME_BUDGET_20')=='1'
+        total_cap=20 if budget_twenty else 10
         authorized_retry=os.environ.get('LIVE_AI_RETRY_JSON_FIX')=='1' or sse_retry or budget_resume
         retry_marker='budget_10_resume_attempted' if budget_resume else ('sse_input_fix_attempted' if sse_retry else 'json_input_fix_attempted')
         if preparation_fix:retry_marker='budget_10_preparation_fix_attempted'
         if review_only:retry_marker='frequency_review_only_attempted'
         if review_edits:retry_marker='independent_review_edits_attempted'
+        if budget_twenty:retry_marker='budget_20_appearance_review_attempted'
         if app.db.execute('SELECT 1 FROM ai_calls').fetchone() and not authorized_retry:raise ValueError('dry_run_already_attempted_manual_review_required')
         if authorized_retry:
             if app.setting(retry_marker):raise ValueError('json_input_fix_already_attempted')
@@ -126,7 +137,7 @@ def execute(root):
         adapter=None
         if budget_resume:
             config=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'))
-            config.update(dry_run_total_cost=10,daily_cost=10,weekly_cost=10)
+            config.update(dry_run_total_cost=total_cap,daily_cost=total_cap,weekly_cost=total_cap)
             (app.root/'ai_config.json').write_text(dump(config),encoding='utf-8')
             # Keep supplier_enforced_total_usd factual: the supplier-side setting
             # has not been changed here. Its smaller cap may still reject calls.
@@ -146,20 +157,21 @@ For this needs_approval preparation stage, issues contains preparation-blocking 
 Report missing full-account historical image fingerprints, publication rights, human approval and platform integration separately as publication_limits; these remain unresolved publication prerequisites, never satisfied or waived. Missing analytics means insufficient_data, never a proven strategy. Do not claim complete historical deduplication. Set approved true only if no preparation-blocking errors remain; otherwise false.'''
                     value,ids=super().call(task,*args,**kwargs)
                     if review_edits and task=='editor':
-                        revised=apply_verified_review_edits(value)
-                        with self.app.db:self.app.event('review_requested_editorial_edits',{'source_review_call':'cbf5293247ca46d9949eb51d9acd876c','original_hash':digest(value),'revised_hash':digest(revised),'original':value,'revised':revised,'model_regenerated':False})
+                        revised=apply_verified_review_edits(value,appearance_only=budget_twenty)
+                        with self.app.db:self.app.event('review_requested_editorial_edits',{'source_review_call':('32d4aa05a49242b9847576ae8c9490bf' if budget_twenty else 'cbf5293247ca46d9949eb51d9acd876c'),'original_hash':digest(value),'revised_hash':digest(revised),'original':value,'revised':revised,'model_regenerated':False})
                         value=revised
                     return value,ids
             adapter=ResumeAdapter(app)
-            with app.db:app.event('temporary_dry_run_budget',{'total_cap':10,'prior_cap':5,'publishing_enabled':False})
+            with app.db:app.event('temporary_dry_run_budget',{'total_cap':total_cap,'prior_cap':(10 if budget_twenty else 5),'publishing_enabled':False})
 
         report={'provider_label':'万闪X20','provider':os.environ['AI_PROVIDER'],'base_url':os.environ['AI_BASE_URL'],
                 'model_config':{x:os.environ.get('MODEL_'+x.upper()) for x in ('fast','main','reasoning')},
                 'real_publishing_enabled':False,'supplier_cap_usd':5,'cost_status':'unknown_until_supplier_billing_verified'}
-        if budget_resume:report['dry_run_total_cap_usd']=10
+        if budget_resume:report['dry_run_total_cap_usd']=total_cap
         scope=('authorized-budget-10-preparation' if preparation_fix else 'authorized-budget-10') if budget_resume else None
         if review_only:scope='authorized-review-frequency'
         if review_edits:scope='authorized-review-edits'
+        if budget_twenty:scope='authorized-budget-20-appearance-review'
         daily=run(app,now,adapter=adapter,retry=authorized_retry and not budget_resume,resume_scope=scope);report['daily']=daily
         if daily['state']!='completed':return report
         decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(daily['decision_id'],)).fetchone()
