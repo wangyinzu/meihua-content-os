@@ -1,0 +1,15 @@
+{
+  "daily_tokens": 300000,
+  "weekly_tokens": 1500000,
+  "daily_cost": null,
+  "weekly_cost": null,
+  "safety_reserve": 0.25,
+  "warning_ratio": 0.8,
+  "max_output_tokens": 4000,
+  "max_input_bytes": 100000,
+  "image_token_reserve": 10000,
+  "max_images": 12,
+  "timeout_seconds": 45,
+  "maximum_attempts": 2,
+  "prices_per_million": {}
+}

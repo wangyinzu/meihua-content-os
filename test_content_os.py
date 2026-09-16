@@ -1,0 +1,180 @@
+"""Safety tests use temporary databases and generated test artwork; never grant rights to third-party pictures."""
+import copy
+import hashlib
+import json
+import shutil
+import tempfile
+import unittest
+from datetime import date,timedelta
+from pathlib import Path
+from content_os import OS,ROOT,dump
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.root=Path(self.temp.name)
+        shutil.copytree(ROOT/'media',self.root/'media')
+        self.os=OS(self.root)
+        self.os.seed(ROOT/'seed.json')
+        self.cid=self.os.generate('villa-dr')
+
+    def tearDown(self):
+        self.os.close()
+        self.temp.cleanup()
+
+    def clear_fixture(self,platform='douyin'):
+        """Replace the temporary project's images with freshly generated test artwork."""
+        from PIL import Image
+        (self.root/'TEST_ONLY.txt').write_text('PROVENANCE: test setup generated these solid-color test images. No third-party work is licensed.')
+        with self.os.db:
+            for i,a in enumerate(self.os.rows('assets')):
+                if a['project_id']!='villa-dr':continue
+                file=self.root/a['data']['path'];Image.new('RGB',(80,60),(30+i*10,90,150)).save(file)
+                a['data']['sha256']=hashlib.sha256(file.read_bytes()).hexdigest()
+                a['data']['source_url']='mock://generated-test-artwork'
+                a['data']['designer']='TEST GENERATOR';a['data']['visualizer']='TEST GENERATOR'
+                self.os.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(a['data']),a['id']))
+            for f in self.os.rows('facts'):
+                if f['project_id']=='villa-dr':
+                    f['data']['source']='mock://generated-test-artwork'
+                    self.os.db.execute('UPDATE facts SET data=? WHERE id=?',(dump(f['data']),f['id']))
+        row=next(r for r in self.os.rows('licenses') if r['project_id']=='villa-dr')
+        d=row['data']|{'status':'owned','licensor':'GENERATED_TEST_ARTWORK','verified_by':'TEST_SETUP','evidence_file':'TEST_ONLY.txt','platforms':[platform],'commercial':True,'public_distribution':True,'terms_compatible':True,'valid_from':'2020-01-01','expires_at':'2099-12-31'}
+        with self.os.db:
+            self.os.db.execute('UPDATE licenses SET data=? WHERE id=?',(dump(d),row['id']))
+            a=self.os.account(platform)|{'history_verified':True,'platform_rules_verified':True}
+            self.os.db.execute('UPDATE accounts SET data=? WHERE platform=?',(dump(a),platform))
+
+    def test_villa_dr_blocks_rights_both_platforms(self):
+        for p in ('douyin','xiaohongshu'):
+            self.assertEqual(self.os.review(self.cid,p)['status'],'blocked_rights')
+        self.assertEqual(self.os.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0],0)
+
+    def test_no_watermark_is_not_permission(self):
+        self.assertTrue(all(a['data']['watermark']=='none_observed' for a in self.os.rows('assets')))
+        with self.assertRaises(ValueError):self.os.approve(self.cid,'douyin','TEST')
+        with self.assertRaises(ValueError):self.os.begin_manual(self.cid,'douyin')
+
+    def test_authorization_platform_scope(self):
+        self.clear_fixture()
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'needs_approval')
+        self.assertEqual(self.os.review(self.cid,'xiaohongshu')['status'],'blocked_rights')
+
+    def test_expired_license(self):
+        self.clear_fixture()
+        self.assertEqual(self.os.review(self.cid,'douyin',today=date(2100,1,1))['status'],'blocked_rights')
+
+    def test_missing_license_evidence(self):
+        self.clear_fixture()
+        (self.root/'TEST_ONLY.txt').unlink()
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'blocked_rights')
+
+    def test_approval_required_then_ready(self):
+        self.clear_fixture()
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'needs_approval')
+        self.assertEqual(self.os.approve(self.cid,'douyin','TEST')['status'],'ready_to_publish')
+
+    def test_revision_immutable_and_approval_invalidated(self):
+        self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
+        with self.assertRaises(Exception):
+            self.os.db.execute('UPDATE revisions SET data=?',('{}',))
+        self.os.db.rollback()
+        d=copy.deepcopy(self.os.latest(self.cid,'douyin')['data']);d['body']+='\n面积999平方米，造价1亿元。'
+        self.os.add_revision(self.cid,'douyin',d)
+        codes={x['code'] for x in self.os.review(self.cid,'douyin')['hard_blocks']}
+        self.assertTrue({'semantic_review','approval'}.issubset(codes))
+
+    def test_evidence_change_invalidates_approval(self):
+        self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
+        (self.root/'TEST_ONLY.txt').write_text('CHANGED TEST DOCUMENT')
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'needs_approval')
+
+    def test_revoked_fact_blocks(self):
+        self.clear_fixture()
+        with self.os.db:
+            row=self.os.db.execute('SELECT * FROM facts WHERE id=?',('villa-dr:name',)).fetchone()
+            d=json.loads(row['data']);d['verified']=False
+            self.os.db.execute('UPDATE facts SET data=? WHERE id=?',(dump(d),row['id']))
+        self.assertIn('facts',{x['code'] for x in self.os.review(self.cid,'douyin')['hard_blocks']})
+
+    def test_corrupted_image_blocks_and_export_fails(self):
+        (self.root/'media/villa-dr-01.jpg').write_bytes(b'corrupt')
+        self.assertIn('integrity',{x['code'] for x in self.os.review(self.cid,'douyin')['hard_blocks']})
+        with self.assertRaises(ValueError):self.os.package(self.cid,'douyin')
+
+    def test_export_keeps_exact_bytes_and_block(self):
+        folder=self.os.package(self.cid,'douyin')
+        self.assertEqual((folder/'01.jpg').read_bytes(),(self.root/'media/villa-dr-01.jpg').read_bytes())
+        self.assertEqual(json.loads((folder/'manifest.json').read_text(encoding='utf-8'))['review']['status'],'blocked_rights')
+
+    def test_known_duplicate_blocks(self):
+        self.clear_fixture()
+        with self.os.db:
+            self.os.db.execute('INSERT INTO history VALUES(?,?,?)',('test-duplicate','douyin',dump({'project_id':'villa-dr'})))
+        self.assertIn('duplicate',{x['code'] for x in self.os.review(self.cid,'douyin')['hard_blocks']})
+
+    def test_seven_day_queue_is_idempotent(self):
+        start=date(2026,9,15)
+        self.os.plan(start);self.os.plan(start)
+        rows=self.os.db.execute('SELECT * FROM queue').fetchall()
+        self.assertEqual(len(rows),7)
+        self.assertEqual(sum(r['content_id'] is not None for r in rows),2)
+        self.assertEqual(self.os.today(start)['ready_contents'],0)
+        self.assertEqual(self.os.db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0],4)
+
+    def test_queue_rolls_forward_without_duplicates(self):
+        self.os.plan(date(2026,9,15));self.os.plan(date(2026,9,16))
+        self.assertEqual(self.os.today(date(2026,9,16))['queue_slots'],7)
+        self.assertEqual(self.os.db.execute('SELECT COUNT(DISTINCT content_id) FROM queue').fetchone()[0],2)
+
+    def test_one_job_only_even_second_connection(self):
+        self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
+        self.os.begin_manual(self.cid,'douyin')
+        other=OS(self.root)
+        try:
+            with self.assertRaises(ValueError):other.begin_manual(self.cid,'douyin')
+        finally:other.close()
+
+    def test_unknown_does_not_retry(self):
+        self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
+        j=self.os.begin_manual(self.cid,'douyin');self.os.job_status(j,'unknown')
+        with self.assertRaises(ValueError):self.os.job_status(j,'submitted')
+        with self.assertRaises(ValueError):self.os.begin_manual(self.cid,'douyin')
+
+    def test_cannot_mark_published_without_receipt(self):
+        self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
+        j=self.os.begin_manual(self.cid,'douyin');self.os.job_status(j,'submitted')
+        with self.assertRaises(ValueError):self.os.job_status(j,'published')
+        self.assertEqual(self.os.db.execute('SELECT state FROM jobs WHERE id=?',(j,)).fetchone()[0],'submitted')
+
+    def test_pause_blocks_job(self):
+        self.clear_fixture();self.os.approve(self.cid,'douyin','TEST');self.os.pause(True)
+        with self.assertRaises(ValueError):self.os.begin_manual(self.cid,'douyin')
+        self.assertEqual(self.os.run()['ready_contents'],0)
+
+    def test_trace_log_is_append_only(self):
+        self.os.review(self.cid,'douyin')
+        with self.assertRaises(Exception):self.os.db.execute('DELETE FROM events')
+        self.os.db.rollback()
+        events=self.os.db.execute('SELECT * FROM events ORDER BY id').fetchall()
+        self.assertTrue(events)
+        for a,b in zip(events,events[1:]):self.assertEqual(a['hash'],b['previous_hash'])
+
+    def test_unsubstantiated_registry_permissions_rejected(self):
+        file=self.root/'invalid.json'
+        file.write_text(json.dumps({'accounts':[{'platform':'xiaohongshu','data':{'history_verified':True}}]}))
+        with self.assertRaises(ValueError):self.os.import_registry(file,'TEST')
+        self.assertFalse(self.os.account('xiaohongshu')['history_verified'])
+
+    def test_two_platform_versions_are_distinct(self):
+        self.assertNotEqual(self.os.latest(self.cid,'douyin')['data']['body'],self.os.latest(self.cid,'xiaohongshu')['data']['body'])
+
+    def test_daily_refresh_preserves_manual_revision(self):
+        d=copy.deepcopy(self.os.latest(self.cid,'douyin')['data']);d['body']='人工正在修改，不能覆盖'
+        self.os.add_revision(self.cid,'douyin',d)
+        self.os.plan(date(2026,9,15))
+        self.assertEqual(self.os.latest(self.cid,'douyin')['data']['body'],d['body'])
+
+
+if __name__=='__main__':unittest.main(verbosity=2)

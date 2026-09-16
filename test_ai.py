@@ -1,0 +1,120 @@
+import copy
+import json
+import os
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from datetime import datetime,timezone
+from unittest.mock import patch
+from fixtures import init_mock
+from model_adapter import ResponsesAdapter,MockModelAdapter,AIUnavailable,AIBudgetExceeded,usage
+from ai_decision import run,context,validate_editor,decision_valid
+
+
+ENV={'AI_PROVIDER':'openai_compatible','AI_BASE_URL':'https://example.invalid/v1','AI_API_KEY':'SENSITIVE_TEST_KEY',
+     'MODEL_FAST':'test-fast','MODEL_MAIN':'test-main','MODEL_REASONING':'test-reasoning'}
+
+
+def response(value,status='completed',tokens=True):
+    return {'status':status,'usage':{'input_tokens':20,'output_tokens':30} if tokens else {},
+            'output':[{'type':'message','content':[{'type':'output_text','text':json.dumps(value)}]}]}
+
+
+class AITests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)/'sandbox'
+        self.app=init_mock(self.root,count=2);self.now=datetime(2026,9,16,tzinfo=timezone.utc)
+        self.env=patch.dict(os.environ,ENV,clear=True);self.env.start()
+    def tearDown(self):self.env.stop();self.app.close();self.tmp.cleanup()
+    def adapter(self,fn=None):return ResponsesAdapter(self.app,transport=fn or (lambda *args:response({'ok':True})),sleeper=lambda _:None)
+    def test_usage_and_model_task(self):
+        a=self.adapter();value,ids=a.call('screen','fast',{},self.now,'Return JSON')
+        self.assertTrue(value['ok']);r=usage(self.app,self.now)['day']['groups'][0]
+        self.assertEqual(r['input_tokens'],20);self.assertEqual(r['model'],'test-fast');self.assertEqual(r['task'],'screen')
+        self.assertIsNone(r['known_cost'])
+    def test_price_calculation(self):
+        (self.root/'ai_config.json').write_text(json.dumps({'prices_per_million':{'test-main':{'input':1,'output':2}}}))
+        self.adapter().call('editor','main',{},self.now,'JSON')
+        self.assertAlmostEqual(usage(self.app,self.now)['day']['groups'][0]['known_cost'],.00008)
+    def test_budget_hard_stop_and_review_reserve(self):
+        a=self.adapter();a.config.update(daily_tokens=5000,weekly_tokens=10000,safety_reserve=.25)
+        with self.assertRaises(AIBudgetExceeded):a.call('editor','main',{},self.now,'JSON')
+        self.assertTrue(a.call('review','main',{},self.now,'JSON',critical=True)[0]['ok'])
+    def test_unknown_cost_cannot_ignore_cost_budget(self):
+        a=self.adapter();a.config['daily_cost']=1
+        with self.assertRaises(AIBudgetExceeded):a.call('review','main',{},self.now,'JSON',critical=True)
+    def test_bounded_failure_and_fallback(self):
+        calls=[]
+        def fail(model,*args):calls.append(model);raise TimeoutError('SENSITIVE_TEST_KEY')
+        with patch.dict(os.environ,{'MODEL_MAIN_FALLBACK':'backup-model'}):
+            with self.assertRaises(AIUnavailable):self.adapter(fail).call('editor','main',{},self.now,'JSON')
+        self.assertEqual(calls,['test-main','backup-model'])
+        self.assertNotIn('SENSITIVE',str([dict(r) for r in self.app.db.execute('SELECT * FROM ai_calls')]))
+        self.assertGreater(usage(self.app,self.now)['day']['budget_tokens'],0)
+    def test_auth_error_no_retry(self):
+        calls=[]
+        def fail(*args):calls.append(1);raise urllib.error.HTTPError('url',401,'secret',None,None)
+        with self.assertRaises(AIUnavailable):self.adapter(fail).call('editor','main',{},self.now,'JSON')
+        self.assertEqual(len(calls),1)
+    def test_incomplete_refusal_blocks(self):
+        with self.assertRaises(AIUnavailable):self.adapter(lambda *a:response({},'incomplete')).call('editor','main',{},self.now,'JSON')
+    def test_secret_echo_rejected(self):
+        with self.assertRaises(AIUnavailable):self.adapter(lambda *a:response({'x':'SENSITIVE_TEST_KEY'})).call('editor','main',{},self.now,'JSON')
+    def test_daily_mock_decision_and_repeat(self):
+        first=run(self.app,self.now)
+        self.assertEqual(first['state'],'completed',first)
+        self.assertEqual(run(self.app,self.now)['state'],'already_attempted')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM ai_decisions').fetchone()[0],1)
+        self.assertEqual(self.app.review(self.app.generate('villa-dr'),'douyin')['status'],'blocked_rights')
+    def test_weekly_monthly_mock(self):
+        self.assertEqual(run(self.app,self.now,task='weekly')['state'],'completed')
+        self.assertEqual(run(self.app,self.now,task='monthly')['state'],'completed')
+    def test_production_no_key_no_fallback(self):
+        self.app.environment='production'
+        with patch.dict(os.environ,{'AI_API_KEY':''}):r=run(self.app,self.now)
+        self.assertEqual(r['reason'],'pending_ai_credentials')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM ai_calls').fetchone()[0],0)
+        with self.assertRaises(AIUnavailable):MockModelAdapter(self.app)
+    def test_blocked_project_not_eligible(self):
+        c=context(self.app)
+        self.assertNotIn('villa-dr',[p['id'] for p in c['eligible_projects']])
+        self.assertIn('villa-dr',[p['id'] for p in c['blocked_projects']])
+    def test_invalid_ai_cannot_choose_rights_blocked_project(self):
+        with self.assertRaises(AIUnavailable):validate_editor({'selected_project':'villa-dr','reason':'x','risks':[],'confidence':1},context(self.app))
+    def test_mock_decision_never_satisfies_production_gate(self):
+        run(self.app,self.now);self.app.environment='production'
+        self.assertFalse(decision_valid(self.app,'MH-MOCK-01','douyin'))
+    def test_real_transport_request_shape(self):
+        class Reply:
+            def __enter__(self):return self
+            def __exit__(self,*a):pass
+            def read(self,n):return json.dumps(response({'ok':True})).encode()
+        class Opener:
+            def open(inner,req,timeout):
+                self.assertEqual(req.full_url,'https://example.invalid/v1/responses')
+                data=json.loads(req.data)
+                self.assertFalse(data['store']);self.assertEqual(data['model'],'test-main')
+                self.assertEqual(data['input'][0]['content'][1]['type'],'input_image')
+                self.assertEqual(timeout,45)
+                return Reply()
+        with patch('urllib.request.build_opener',return_value=Opener()):
+            a=ResponsesAdapter(self.app)
+            self.assertTrue(a.call('vision','main',{},self.now,'JSON',[{'type':'input_image','image_url':'data:image/png;base64,AA=='}])[0]['ok'])
+    def test_no_http_or_credential_in_url(self):
+        for base in ('http://example.invalid/v1','https://user:pass@example.invalid/v1','https://example.invalid/v1?token=x'):
+            with patch.dict(os.environ,{'AI_BASE_URL':base}):
+                with self.assertRaises(AIUnavailable):ResponsesAdapter(self.app).call('editor','main',{},self.now,'JSON')
+    def test_missing_usage_is_not_zero(self):
+        self.adapter(lambda *a:response({'ok':True},tokens=False)).call('editor','main',{},self.now,'JSON')
+        stat=usage(self.app,self.now)['day'];self.assertGreater(stat['budget_tokens'],0)
+        self.assertIsNone(stat['groups'][0]['input_tokens'])
+    def test_manual_retry_bound(self):
+        self.app.environment='production'
+        with patch.dict(os.environ,{'AI_API_KEY':''}):
+            run(self.app,self.now)
+            run(self.app,self.now,retry=True);run(self.app,self.now,retry=True)
+            with self.assertRaises(AIUnavailable):run(self.app,self.now,retry=True)
+
+
+if __name__=='__main__':unittest.main()
