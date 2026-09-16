@@ -1,0 +1,72 @@
+name: Content OS SSE compatibility dry run
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  dry-run:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python cloud_v1.py restore --root runtime
+      - name: Complete regression without live credentials
+        run: |
+          cp runtime/seed.json seed.json
+          cp -r runtime/media media
+          cp -r runtime/rules rules
+          python -m unittest test_responses_decoder test_raw_response_diagnostic test_response_diagnostic test_ai_guardrails test_ai test_learning test_public_assets test_content_os test_runtime test_maintenance test_cloud
+      - name: Offline replay of captured real SSE without AI credentials
+        run: |
+          python - <<'PY'
+          import json,sqlite3
+          from responses_decoder import decode_response
+          db=sqlite3.connect('runtime/live_ai/content.sqlite')
+          row=db.execute("SELECT data FROM events WHERE kind='raw_response_diagnostic' ORDER BY id DESC LIMIT 1").fetchone()
+          assert row, 'captured_response_missing'
+          captured=json.loads(row[0]);assert not captured['body_truncated']
+          result=decode_response(captured['raw_response_body'].encode(),captured['content_type'])
+          assert result['status']=='completed'
+          text=''.join(c.get('text','') for i in result['output'] if i.get('type')=='message' for c in i.get('content',[]) if c.get('type')=='output_text')
+          decision=json.loads(text);assert isinstance(decision['ranked_ids'],list)
+          assert result['usage']['input_tokens']==2535
+          assert result['usage']['output_tokens']==717
+          assert result['usage']['output_tokens_details']['reasoning_tokens']==242
+          print(json.dumps({'offline_replay':'passed','real_api_calls':0,'output_items':len(result['output']),'input_tokens':2535,'output_tokens':717,'reasoning_tokens':242}))
+          PY
+      - name: One-time real AI preparation; publishing forbidden
+        env:
+          AI_PROVIDER: openai_compatible
+          AI_BASE_URL: https://zz.liulianggu.com.cn/v1
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          MODEL_FAST: gpt-5.6-sol
+          MODEL_MAIN: gpt-5.6-sol
+          MODEL_REASONING: gpt-6-astra
+          LIVE_AI_CAP_CONFIRMED: '5'
+          AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[],"weekly":[],"monthly":[]}'
+          MAX_AI_CALLS_PER_HOUR: '6'
+          MAX_AI_CALLS_PER_DAY: '8'
+        run: python retry_sse_ai.py
+      - name: Preserve non-secret acceptance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sse-compatibility-acceptance
+          path: |
+            runtime/live_ai/live_acceptance.json
+            runtime/live_ai/sse_http_capture.json
+          retention-days: 7
+          if-no-files-found: warn
+
+
