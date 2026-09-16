@@ -43,6 +43,7 @@ def execute(root):
             live=PreparationRuntime(root/'live_ai')
             try:
                 schema(live)
+                calls_before=live.db.execute("SELECT COUNT(*) FROM ai_calls").fetchone()[0]
                 # Real downloaded public bytes are not Mock decisions. Transfer only source inventory.
                 for project in public.rows('projects'):
                     if project['id']!='villa-dr' and project['id'] not in candidates:continue
@@ -72,7 +73,7 @@ def execute(root):
                 except GuardBlocked as e:report['real_ai_blocker']=str(e)
                 else:report['real_ai_blocker']='requires_changed_asset_incremental_ai_review'
                 report['preserved_ai_calls']=live.db.execute('SELECT COUNT(*) FROM ai_calls').fetchone()[0]
-                assert report['preserved_ai_calls']==11
+                assert report['preserved_ai_calls']==calls_before
                 assert live.db.execute('SELECT COUNT(*) FROM publish_jobs').fetchone()[0]==0
                 with live.db:
                     live.db.execute('UPDATE queue SET content_id=NULL,reason=? WHERE content_id=?',('9-image rule: Villa DR insufficient; next candidate pending fresh AI review','MH-VILLA-DR'))

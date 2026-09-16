@@ -38,14 +38,14 @@ def combine_reviews(reviews,expected):
 
 
 def execute(root):
-    if os.environ.get('NINE_IMAGE_PERIOD_BUDGET_20')!='1':raise ValueError('period_budget_authorization_required')
+    if os.environ.get('NINE_IMAGE_PERIOD_BUDGET_25')!='1':raise ValueError('period_budget_authorization_required')
     root=Path(root);app=PreparationRuntime(root/'live_ai');report={'status':'blocked','real_publishing_enabled':False};now=datetime.now(timezone.utc)
     try:
         schema(app);migrate(app)
         cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'));prior=dict(cfg)
-        cfg.update(daily_cost=20,weekly_cost=20,dry_run_total_cost=20)
+        cfg.update(daily_cost=25,weekly_cost=25,dry_run_total_cost=25)
         (app.root/'ai_config.json').write_text(dump(cfg),encoding='utf-8')
-        with app.db:app.event('nine_image_period_budget_authorized',{'prior':prior,'current':cfg,'authorization':'user approved day/week 20; cumulative 20 unchanged'})
+        with app.db:app.event('nine_image_period_budget_authorized',{'prior':prior,'current':cfg,'authorization':'user approved temporary day/week/cumulative 25 for current nine-image acceptance only'})
         notes=json.loads(Path('nine_image_visual_notes.json').read_text(encoding='utf-8'))
         pid=next(p['id'] for p in app.rows('projects') if canonical(p['data'].get('source',''))==notes['project_source'])
         project=next(p['data'] for p in app.rows('projects') if p['id']==pid)
