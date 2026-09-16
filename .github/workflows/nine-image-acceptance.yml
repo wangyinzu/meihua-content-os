@@ -26,8 +26,6 @@ jobs:
           cp -r runtime/media media
           cp -r runtime/rules rules
           python -m unittest test_image_policy test_budget_resume test_upstream_errors test_responses_decoder test_raw_response_diagnostic test_response_diagnostic test_ai_guardrails test_ai test_learning test_public_assets test_content_os test_runtime test_maintenance test_cloud
-      - name: Activate rule and collect sufficient candidate without AI calls
-        run: python nine_image_acceptance.py
       - name: Authorized necessary real AI stages only; never publish
         env:
           AI_PROVIDER: openai_compatible
@@ -36,7 +34,7 @@ jobs:
           MODEL_FAST: gpt-5.6-sol
           MODEL_MAIN: gpt-5.6-sol
           MODEL_REASONING: gpt-6-astra
-          NINE_IMAGE_PERIOD_BUDGET_20: '1'
+          NINE_IMAGE_PERIOD_BUDGET_25: '1'
           AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[],"weekly":[],"monthly":[]}'
           MAX_AI_CALLS_PER_HOUR: '10'
           MAX_AI_CALLS_PER_DAY: '30'
