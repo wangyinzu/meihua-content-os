@@ -20,8 +20,8 @@ from fixtures import dhash
 AGENT = 'MeihuaContentOS-Research/1.0'
 DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com',
            'https://www.dezeen.com/architecture/', 'https://www.designboom.com/architecture/',
-           'https://architizer.com/projects/', 'https://divisare.com/villas', 'https://divisare.com/houses',
-           'https://archinect.com/projects', 'https://worldarchitecture.org/architecture-projects',
+           'https://architizer.com/projects/', 'https://divisare.com/villas', 'https://divisare.com/single-family-houses',
+           'https://archinect.com/home/projects', 'https://worldarchitecture.org/',
            'https://www.e-architect.com/projects', 'https://www.metalocus.es/en'],
            'projects_per_run': 2, 'pages_per_source': 4, 'images_per_project': 16,
            'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
@@ -97,9 +97,36 @@ class MetalocusSourceAdapter(HTMLSourceAdapter):
         return links[:limit]
 
 
+class ArchinectSourceAdapter(HTMLSourceAdapter):
+    def discover(self,client,url,limit):
+        final,kind,raw=client.get(url)
+        if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
+        page=Page(final,raw.decode('utf-8','replace'));host=urlsplit(final).netloc;links=[]
+        for link in page.links:
+            u=urlsplit(link)
+            if u.scheme=='https' and u.netloc==host and re.search(r'^/firms/project/\d+/[^/]+/\d+/?$',u.path):
+                c=canonical(link)
+                if c not in links:links.append(c)
+        return links[:limit]
+
+
+class WorldArchitectureSourceAdapter(HTMLSourceAdapter):
+    def discover(self,client,url,limit):
+        final,kind,raw=client.get(url)
+        if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
+        page=Page(final,raw.decode('utf-8','replace'));host=urlsplit(final).netloc;links=[]
+        for link in page.links:
+            u=urlsplit(link)
+            if u.scheme=='https' and u.netloc==host and re.search(r'^/architecture-projects/[^/]+/[^/]+-project-pages\.html$',u.path):
+                c=canonical(link)
+                if c not in links:links.append(c)
+        return links[:limit]
+
+
 SOURCE_ADAPTERS = {'generic': HTMLSourceAdapter(), 'jumaarchitects.be': JumaSourceAdapter(),
                    'www.archdaily.com': HTMLSourceAdapter(), 'www.dezeen.com': HTMLSourceAdapter(),
-                   'www.e-architect.com': EArchitectSourceAdapter(), 'www.metalocus.es': MetalocusSourceAdapter()}
+                   'www.e-architect.com': EArchitectSourceAdapter(), 'www.metalocus.es': MetalocusSourceAdapter(),
+                   'archinect.com': ArchinectSourceAdapter(), 'worldarchitecture.org': WorldArchitectureSourceAdapter()}
 
 
 def source_adapter(url):return SOURCE_ADAPTERS.get(urlsplit(url).hostname,SOURCE_ADAPTERS['generic'])
@@ -354,38 +381,63 @@ def collect(app,client=None,force=False):
     config['pages_per_source']=max(4,config['pages_per_source'])
     config['replenish']=True
     if not config['enabled']:return {'status':'disabled'}
-    checkpoint=json.loads(checkpoint_path(app).read_text(encoding='utf-8')) if checkpoint_path(app).exists() else {'processed':[],'batches':0}
+    checkpoint=json.loads(checkpoint_path(app).read_text(encoding='utf-8')) if checkpoint_path(app).exists() else {'processed':[],'pending':{},'batches':0}
     processed=set(checkpoint.get('processed',[]))
+    pending={host:list(dict.fromkeys(urls)) for host,urls in checkpoint.get('pending',{}).items()}
     client=client or PublicClient(min(60,config['daily_download_mb'])*1024**2)
     results=[];imported=0;discovered=0;source_stats={}
     inventory=sum(bool(p['data'].get('public_collection')) for p in app.rows('projects'))
     if inventory>=min(30,config['max_inventory_projects']):return {'status':'inventory_limit'}
+    # Discover every configured source before downloading. This prevents a
+    # media-rich first source from exhausting the shared request budget and
+    # starving all later indexes.
     for source in config['sources']:
         stat=source_stats.setdefault(urlsplit(source).netloc,{'discovered':0,'attempted':0,'qualified':0,'skipped':0})
         try:
             found=source_adapter(source).discover(client,source,max(12,config['pages_per_source']*3))
             stat['discovered']+=len(found);discovered+=len(found)
-            for url in found:
-                if canonical(url) in processed:continue
-                processed.add(canonical(url))
-                if imported>=min(4,config['projects_per_run']):break
-                try:
-                    stat['attempted']+=1
-                    result=ingest(app,client,url,config);results.append(result)
-                    if result.get('project_id'):
-                        from image_policy import assess
-                        check=assess(app,[a for a in app.rows('assets') if a['project_id']==result['project_id']],result['project_id'])
-                        result['image_check']=check
-                        result['candidate_state']='pending_semantic_review' if check['effective_count']>=9 else 'rejected_insufficient_images'
-                        stat['qualified']+=int(check['effective_count']>=9)
-                        imported+=int(check['effective_count']>=9)
-                    # Insufficient projects do not consume the successful-candidate quota.
-                except Exception as e:
-                    stat['skipped']+=1;results.append({'source':url,'status':'skipped','reason':type(e).__name__})
+            queue=pending.setdefault(urlsplit(source).netloc,[])
+            queue.extend(canonical(url) for url in found if canonical(url) not in processed and canonical(url) not in queue)
         except Exception as e:
-            stat['skipped']+=1;results.append({'source':source,'status':'skipped','reason':type(e).__name__})
-        if imported>=min(4,config['projects_per_run']):break
+            stat['skipped']+=1;results.append({'source':source,'status':'skipped','reason':str(e)[:160] or type(e).__name__})
+    # Attempt candidates round-robin across sources. A maximum of two from one
+    # source per batch preserves diversity while the durable pending queues let
+    # later batches continue without rediscovery or duplicate downloads.
+    terminal={'restricted_source','duplicate_project','insufficient_project_complete_known_views',
+              'rejected_page_image_count','no_new_hd_images','imported'}
+    exhausted=False
+    for round_index in range(2):
+        for source in config['sources']:
+            host=urlsplit(source).netloc;stat=source_stats[host];queue=pending.setdefault(host,[])
+            while queue and queue[0] in processed:queue.pop(0)
+            if not queue:continue
+            if imported>=min(4,config['projects_per_run']):break
+            url=queue[0]
+            try:
+                stat['attempted']+=1
+                result=ingest(app,client,url,config);results.append(result)
+                if result.get('status') in terminal:
+                    processed.add(url);queue.pop(0)
+                if result.get('project_id'):
+                    from image_policy import assess
+                    check=assess(app,[a for a in app.rows('assets') if a['project_id']==result['project_id']],result['project_id'])
+                    result['image_check']=check
+                    result['candidate_state']='pending_semantic_review' if check['effective_count']>=9 else 'rejected_insufficient_images'
+                    stat['qualified']+=int(check['effective_count']>=9)
+                    imported+=int(check['effective_count']>=9)
+            except Exception as e:
+                reason=str(e)[:160] or type(e).__name__
+                stat['skipped']+=1;results.append({'source':url,'status':'skipped','reason':reason})
+                # Budget exhaustion is batch-level and recoverable. Keep this
+                # candidate at the head of its queue for the next cloud run.
+                if 'budget_exhausted' in reason:
+                    exhausted=True;break
+                # Access/format failures are terminal for this exact URL; later
+                # project links from the same source remain eligible.
+                processed.add(url);queue.pop(0)
+        if exhausted or imported>=min(4,config['projects_per_run']):break
     checkpoint['processed']=sorted(processed)
+    checkpoint['pending']={host:urls for host,urls in pending.items() if urls}
     checkpoint['batches']=int(checkpoint.get('batches',0))+1
     checkpoint['last_batch_at']=utcnow(); checkpoint['last_results']=len(results)
     checkpoint_path(app).write_text(json.dumps(checkpoint,ensure_ascii=False,indent=2),encoding='utf-8')

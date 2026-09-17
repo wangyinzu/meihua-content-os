@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
 from fixtures import init_mock
-from public_assets import DEFAULT,Page,discover,ingest,public_url,source_adapter
+from public_assets import DEFAULT,Page,collect,discover,ingest,public_url,source_adapter
 from content_os import dump
 from ai_decision import context,run
 
@@ -75,11 +75,36 @@ class PublicAssetTests(unittest.TestCase):
             def get(self,url,limit=0):
                 if 'e-architect' in url:
                     return url,'text/html',b'<a href="/london/sample-building">Project</a><a href="/architecture-news">News</a>'
+                if 'archinect' in url:
+                    return url,'text/html',b'<a href="/firms/project/123/sample-building/456">Project</a><a href="/people/cover/123/name">Person</a>'
+                if 'worldarchitecture' in url:
+                    return url,'text/html',b'<a href="/architecture-projects/abc/sample-project-pages.html">Project</a><a href="/architecture-projects/">Index</a>'
                 return url,'text/html',b'<a href="/en/news/sample-building">Project</a><a href="/en">Index</a>'
         self.assertEqual(source_adapter('https://www.e-architect.com/projects').discover(Client(),'https://www.e-architect.com/projects',5),
                          ['https://www.e-architect.com/london/sample-building'])
         self.assertEqual(source_adapter('https://www.metalocus.es/en').discover(Client(),'https://www.metalocus.es/en',5),
                          ['https://www.metalocus.es/en/news/sample-building'])
+        self.assertEqual(source_adapter('https://archinect.com/home/projects').discover(Client(),'https://archinect.com/home/projects',5),
+                         ['https://archinect.com/firms/project/123/sample-building/456'])
+        self.assertEqual(source_adapter('https://worldarchitecture.org/').discover(Client(),'https://worldarchitecture.org/',5),
+                         ['https://worldarchitecture.org/architecture-projects/abc/sample-project-pages.html'])
+    def test_collection_discovers_all_sources_before_round_robin_ingest(self):
+        self.app.config['public_collection']={'enabled':True,'sources':['https://one.example/projects','https://two.example/projects'],
+            'pages_per_source':1,'projects_per_run':1,'images_per_project':16}
+        class Client:
+            bytes=0
+            def get(self,url,limit=0):
+                if url.endswith('/projects'):
+                    host=url.split('/')[2]
+                    return url,'text/html',('<a href="/projects/a">A</a><a href="/projects/b">B</a>').encode()
+                return url,'text/html',b'<h1>Too few</h1>'
+        report=collect(self.app,Client())
+        self.assertEqual(report['discovered_projects'],4)
+        self.assertEqual(report['source_stats']['one.example']['attempted'],2)
+        self.assertEqual(report['source_stats']['two.example']['attempted'],2)
+        checkpoint=json.loads((self.app.root/'public_collection_checkpoint.json').read_text())
+        self.assertEqual(len(checkpoint['processed']),4)
+        self.assertFalse(checkpoint['pending'])
     def test_mock_ai_runs_without_key(self):
         result=run(self.app)
         self.assertEqual(result['state'],'completed')

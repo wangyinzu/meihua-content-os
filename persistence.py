@@ -17,7 +17,7 @@ from typing import Protocol
 BRANCH='content-os-data'
 MAX_BYTES=12*1024**2
 ENV_ROOTS={'production':'.','mock':'ai_test','public_mock':'public_test','live_ai':'live_ai'}
-CONFIG_FILES=('config.json','ai_config.json')
+CONFIG_FILES=('config.json','ai_config.json','public_collection_checkpoint.json','public_collection_report.json')
 
 
 class PersistenceAdapter(Protocol):
