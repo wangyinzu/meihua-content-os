@@ -12,7 +12,7 @@ on:
         type: boolean
 permissions:
   contents: write
-  actions: read
+  actions: write
 concurrency:
   group: meihua-content-os-state
   cancel-in-progress: false

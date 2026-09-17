@@ -1,5 +1,5 @@
 """Resumable 7-day, primary-plus-backup production orchestration."""
-import argparse,json,os
+import argparse,json,os,subprocess
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -86,6 +86,12 @@ def refresh(app,plan_id,error=None):
     app.db.execute('UPDATE weekly_plans SET state=?,completed=?,failed=?,updated_at=?,error=? WHERE id=?',(state,complete,failed,utcnow(),error,plan_id))
     return state,complete,failed
 
+def notify_projection():
+    """Refresh the read model after a durable project checkpoint."""
+    if os.environ.get('GITHUB_ACTIONS')!='true':return
+    subprocess.run(['gh','workflow','run','control-center-projection.yml','--ref','main'],
+                   capture_output=True,text=True,timeout=30,check=False)
+
 def run(root,now=None,producer=produce,persist=True):
     now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai')
     try:
@@ -103,7 +109,8 @@ def run(root,now=None,producer=produce,persist=True):
                 state,done,failed=refresh(app,plan['id'],r.get('reason'))
                 app.event('weekly_slot_updated',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':r.get('content_id'),'status':status})
             results.append(r)
-            if persist:GitHubBranchStore().save(export_state(root))
+            if persist:
+                GitHubBranchStore().save(export_state(root));notify_projection()
         state,done,failed=refresh(app,plan['id'])
         with app.db:app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'publishing_disabled':True})
         return {'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'results':results,'publishing_disabled':True}
