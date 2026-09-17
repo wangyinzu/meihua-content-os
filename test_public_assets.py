@@ -91,7 +91,23 @@ class PublicAssetTests(unittest.TestCase):
                          ['https://worldarchitecture.org/architecture-projects/abc/sample-project-pages.html'])
     def test_registry_activates_only_measured_high_density_sources(self):
         self.assertGreaterEqual(len(SOURCES),10)
-        self.assertEqual(active_source_urls(),['https://www.sasaki.com/projects/','https://www.gensler.com/projects'])
+        self.assertEqual(active_source_urls(),[
+            'https://www.sasaki.com/projects/','https://www.gensler.com/projects',
+            'https://www.shl.dk/work/','https://batesmasi.com/projects/',
+            'https://studiosaxe.com/projects/','https://www.lakeflato.com/projects',
+            'https://www.som.com/projects/'
+        ])
+
+    def test_round_two_registry_has_measured_candidates_and_five_new_active_studios(self):
+        from architecture_source_registry import SOURCES
+        new_ids={'shl','bates-masi','studio-saxe','lake-flato','som'}
+        studios=[s for s in SOURCES if s['kind']=='studio']
+        self.assertGreaterEqual(len(studios),27)
+        active={s['id'] for s in studios if s['status']=='active'}
+        self.assertTrue(new_ids <= active)
+        for source in (s for s in studios if s['id'] in new_ids):
+            self.assertGreaterEqual(source['samples'],1)
+            self.assertGreaterEqual(source['nine_image_rate'],0.5)
         self.assertTrue(all(s['nine_image_rate']>0 for s in SOURCES if s['status']=='active'))
     def test_sasaki_adapter_excludes_language_duplicates(self):
         class Client:

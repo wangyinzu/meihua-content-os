@@ -1,12 +1,22 @@
 """Measured architecture-source registry. No source bypasses normal collection gates."""
 
-REGISTRY_VERSION='2026-09-17-v1'
+REGISTRY_VERSION='2026-09-17-v2'
 
 SOURCES=[
     {'id':'sasaki','name':'Sasaki','kind':'studio','entry_url':'https://www.sasaki.com/projects/',
      'status':'active','projects_discovered':6,'samples':3,'average_effective_images':9.67,'nine_image_rate':0.667},
     {'id':'gensler','name':'Gensler','kind':'studio','entry_url':'https://www.gensler.com/projects',
      'status':'active','projects_discovered':12,'samples':3,'average_effective_images':9.67,'nine_image_rate':0.667},
+    {'id':'shl','name':'Schmidt Hammer Lassen','kind':'studio','entry_url':'https://www.shl.dk/work/',
+     'status':'active','projects_discovered':12,'samples':1,'average_effective_images':10.0,'nine_image_rate':1.0},
+    {'id':'bates-masi','name':'Bates Masi + Architects','kind':'studio','entry_url':'https://batesmasi.com/projects/',
+     'status':'active','projects_discovered':12,'samples':1,'average_effective_images':10.0,'nine_image_rate':1.0},
+    {'id':'studio-saxe','name':'Studio Saxe','kind':'studio','entry_url':'https://studiosaxe.com/projects/',
+     'status':'active','projects_discovered':12,'samples':1,'average_effective_images':12.0,'nine_image_rate':1.0},
+    {'id':'lake-flato','name':'Lake Flato','kind':'studio','entry_url':'https://www.lakeflato.com/projects',
+     'status':'active','projects_discovered':12,'samples':2,'average_effective_images':9.0,'nine_image_rate':0.5},
+    {'id':'som','name':'Skidmore, Owings & Merrill','kind':'studio','entry_url':'https://www.som.com/projects/',
+     'status':'active','projects_discovered':12,'samples':2,'average_effective_images':8.5,'nine_image_rate':0.5},
     {'id':'mvrdv','name':'MVRDV','kind':'studio','entry_url':'https://www.mvrdv.com/projects',
      'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':2.0,'nine_image_rate':0.0},
     {'id':'snohetta','name':'Snøhetta','kind':'studio','entry_url':'https://www.snohetta.com/projects',
@@ -17,6 +27,48 @@ SOURCES=[
      'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':0.0,'nine_image_rate':0.0},
     {'id':'neri-hu','name':'Neri&Hu','kind':'studio','entry_url':'https://www.neriandhu.com/en/works',
      'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':0.0,'nine_image_rate':0.0},
+    # Round-two studio probes. These entries are measured candidates, not
+    # production sources; only status=active is returned to the collector.
+    {'id':'cobe','name':'Cobe','kind':'studio','entry_url':'https://cobe.dk/projects',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'sample_exposed_one_image'},
+    {'id':'david-chipperfield','name':'David Chipperfield Architects','kind':'studio','entry_url':'https://davidchipperfield.com/projects',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':2.0,'nine_image_rate':0.0},
+    {'id':'cox','name':'Cox Architecture','kind':'studio','entry_url':'https://www.coxarchitecture.com.au/projects',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':6.0,'nine_image_rate':0.0},
+    {'id':'hawkins-brown','name':'Hawkins\\Brown','kind':'studio','entry_url':'https://www.hawkinsbrown.com/projects',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':5.0,'nine_image_rate':0.0},
+    {'id':'diamond-schmitt','name':'Diamond Schmitt','kind':'studio','entry_url':'https://dsai.ca/projects/',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':8.0,'nine_image_rate':0.0},
+    {'id':'feldman','name':'Feldman Architecture','kind':'studio','entry_url':'https://feldmanarchitecture.com/projects/',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':6.0,'nine_image_rate':0.0},
+    {'id':'cannon-design','name':'CannonDesign','kind':'studio','entry_url':'https://www.cannondesign.com/work',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':1.0,'nine_image_rate':0.0,'reason':'mixed_asset_urls'},
+    {'id':'barozzi-veiga','name':'Barozzi Veiga','kind':'studio','entry_url':'https://barozziveiga.com/projects/',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'gallery_not_in_static_html'},
+    {'id':'safdie','name':'Safdie Architects','kind':'studio','entry_url':'https://www.safdiearchitects.com/projects',
+     'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'gallery_not_in_static_html'},
+    {'id':'heatherwick','name':'Heatherwick Studio','kind':'studio','entry_url':'https://heatherwick.com/projects/',
+     'status':'observe','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'category_links_only'},
+    {'id':'studio-gang','name':'Studio Gang','kind':'studio','entry_url':'https://studiogang.com/projects',
+     'status':'observe','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'category_links_only'},
+    {'id':'hassell','name':'Hassell','kind':'studio','entry_url':'https://www.hassellstudio.com/projects',
+     'status':'observe','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'category_links_only'},
+    {'id':'architectus','name':'Architectus','kind':'studio','entry_url':'https://architectus.com.au/projects',
+     'status':'observe','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'category_links_only'},
+    {'id':'marmol-radziner','name':'Marmol Radziner','kind':'studio','entry_url':'https://www.marmol-radziner.com/architecture',
+     'status':'observe','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'category_links_only'},
+    {'id':'foster-partners','name':'Foster + Partners','kind':'studio','entry_url':'https://www.fosterandpartners.com/projects',
+     'status':'rejected_access','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'robots_unavailable'},
+    {'id':'zaha-hadid','name':'Zaha Hadid Architects','kind':'studio','entry_url':'https://www.zaha-hadid.com/architecture/',
+     'status':'rejected_access','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'cross_origin_redirect'},
+    {'id':'grimshaw','name':'Grimshaw','kind':'studio','entry_url':'https://grimshaw.global/projects/',
+     'status':'rejected_access','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'robots_unavailable'},
+    {'id':'herzog-de-meuron','name':'Herzog & de Meuron','kind':'studio','entry_url':'https://www.herzogdemeuron.com/projects',
+     'status':'rejected_access','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'redirect_loop'},
+    {'id':'john-wardle','name':'John Wardle Architects','kind':'studio','entry_url':'https://www.johnwardlearchitects.com/projects/',
+     'status':'rejected_access','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'expired_tls_certificate'},
+    {'id':'big','name':'BIG','kind':'studio','entry_url':'https://big.dk/projects',
+     'status':'rejected_discovery','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'index_http_404'},
     {'id':'the-plan','name':'The Plan','kind':'media','entry_url':'https://www.theplan.it/eng/architecture',
      'status':'rejected_access','projects_discovered':0,'samples':0,'average_effective_images':0.0,'nine_image_rate':0.0,'reason':'robots_or_http_403'},
     {'id':'architonic','name':'Architonic','kind':'platform','entry_url':'https://www.architonic.com/en/projects',
@@ -27,4 +79,3 @@ SOURCES=[
 
 def active_source_urls():
     return [source['entry_url'] for source in SOURCES if source['status']=='active']
-
