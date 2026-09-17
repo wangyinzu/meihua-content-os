@@ -26,14 +26,29 @@ def public_inventory(raw):
                    'facts':[{k:f[k] for k in ('value','verified','source') if k in f} for f in facts.get(row['id'],[])]})
  return projects
 
+def merge_inventory(projects,inventory):
+ by_project={p['id']:p for p in projects}
+ for durable in inventory:
+  current=by_project.get(durable['id'])
+  if not current:
+   projects.append(durable);by_project[durable['id']]=durable;continue
+  by_asset={a['id']:a for a in current.get('assets',[])}
+  for stored in durable['assets']:
+   asset=by_asset.get(stored['id'])
+   if asset:
+    asset['durable_asset_id']=stored['durable_asset_id'];asset['available']=True
+    if not asset.get('pixels'):asset['pixels']=stored.get('pixels')
+   else:current.setdefault('assets',[]).append(stored)
+ return projects
+
 def build():
  raw=gh('contents/business-state.json?ref=content-os-data','-H','Accept: application/vnd.github.raw+json')
  with tempfile.TemporaryDirectory() as td:
   root=Path(td);(root/'research').mkdir();(root/'research/control-center-business-state.json').write_text(json.dumps(raw),encoding='utf-8')
   state,_=projection(root)
  state.pop('binding',None);state.pop('runner',None)
- inventory=public_inventory(raw);known={p['id'] for p in state['projects']}
- state['projects'].extend(p for p in inventory if p['id'] not in known)
+ inventory=public_inventory(raw)
+ merge_inventory(state['projects'],inventory)
  state['inventory']={'qualified_projects':len(inventory),'level':'Healthy' if len(inventory)>=30 else ('Low' if len(inventory)>=15 else 'Critical')}
  state['origin']['kind']='cloud_live';state['origin']['label']='云端持久化记录';state['origin']['writable']=False
  # Drop private execution payloads; keep presentation fields only.

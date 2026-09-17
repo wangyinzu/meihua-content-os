@@ -74,6 +74,14 @@ class CloudTests(unittest.TestCase):
         assets+= [{'id':f'b{i}','project_id':'short','data':dump({'durable_store':'private_github_release_v1'})} for i in range(8)]
         raw={'state':{'public_mock':{'tables':[{'name':'projects','rows':[{'id':'qualified','data':dump({'name':'Qualified','source':'https://example.com/q'})},{'id':'short','data':dump({'name':'Short'})}]},{'name':'assets','rows':assets},{'name':'facts','rows':[]}]}}}
         result=public_inventory(raw);self.assertEqual([p['id'] for p in result],['qualified']);self.assertEqual(len(result[0]['assets']),9)
+    def test_cloud_projection_merges_durable_images_into_live_projects(self):
+        from cloud_cockpit_snapshot import merge_inventory
+        live=[{'id':'same','name':'Live','assets':[{'id':'a1','available':False,'visual':{'description':'kept'}}]}]
+        durable=[{'id':'same','name':'Stored','assets':[{'id':'a1','available':True,'durable_asset_id':41,'pixels':[2400,1600]},{'id':'a2','available':True,'durable_asset_id':42,'pixels':[1600,2400]}]}]
+        merged=merge_inventory(live,durable)
+        self.assertEqual(len(merged),1);self.assertEqual(len(merged[0]['assets']),2)
+        self.assertEqual(merged[0]['assets'][0]['durable_asset_id'],41)
+        self.assertEqual(merged[0]['assets'][0]['visual']['description'],'kept')
     def test_checkpoint_rejects_tampered_file(self):
         path=Path(self.tmp.name)/'bad.zip'
         with zipfile.ZipFile(path,'w') as z:
