@@ -16,9 +16,10 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertFalse(auto_approve);self.assertTrue(automated);return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
     def test_fourteen_slots_are_seven_primary_backup_days(self):
         plan=create_plan(self.app,self.ids,self.now)
-        rows=self.app.db.execute('SELECT day,role FROM weekly_slots WHERE plan_id=?',(plan,)).fetchall()
+        rows=self.app.db.execute('SELECT day,role,ordinal FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan,)).fetchall()
         self.assertEqual(len(rows),14);self.assertEqual(len({r['day'] for r in rows}),7)
         self.assertTrue(all({x['role'] for x in rows if x['day']==d}=={'primary','backup'} for d in {r['day'] for r in rows}))
+        self.assertEqual([r['role'] for r in rows],['primary']*7+['backup']*7)
     def test_supply_checkpoint_survives_for_daily_resume(self):
         plan=create_supply_checkpoint(self.app,self.now)
         checkpoint=active(self.app)
@@ -30,6 +31,24 @@ class WeeklyAutomationTests(unittest.TestCase):
         result=run(self.root,self.now,self.producer,persist=False)
         self.assertEqual((result['state'],result['completed'],result['failed']),('needs_approval',14,0))
         again=run(self.root,self.now,self.producer,persist=False);self.assertEqual(again['state'],'no_active_plan')
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+    def test_thirty_calls_per_day_finishes_before_monday(self):
+        friday=datetime(2026,9,18,1,0,tzinfo=timezone.utc)
+        create_plan(self.app,self.ids,friday);self.app.close();used={}
+        def capped(app,pid,now,auto_approve,automated):
+            day=now.astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).date().isoformat()
+            if used.get(day,0)+5>30:raise RuntimeError('daily_call_limit')
+            used[day]=used.get(day,0)+5
+            return self.producer(app,pid,now,auto_approve,automated)
+        first=run(self.root,friday,capped,persist=False);self.assertEqual((first['completed'],used['2026-09-18']),(6,30))
+        saturday=datetime(2026,9,19,1,0,tzinfo=timezone.utc)
+        second=run(self.root,saturday,capped,persist=False);self.assertEqual((second['completed'],used['2026-09-19']),(12,30))
+        app=__import__('live_ai_dry_run').PreparationRuntime(self.root/'live_ai')
+        roles=[r['role'] for r in app.db.execute("SELECT role FROM weekly_slots WHERE status='needs_approval' ORDER BY ordinal")]
+        app.close();self.assertEqual(roles[:7],['primary']*7)
+        sunday=datetime(2026,9,20,1,0,tzinfo=timezone.utc)
+        final=run(self.root,sunday,capped,persist=False);self.assertEqual((final['state'],final['completed'],used['2026-09-20']),('needs_approval',14,10))
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
     def test_swap_changes_roles_without_regeneration(self):

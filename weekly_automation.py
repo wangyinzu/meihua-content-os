@@ -13,6 +13,8 @@ from six_project_production import durable_candidates,transfer,produce
 
 TZ=ZoneInfo('Asia/Shanghai')
 TERMINAL=('needs_approval','ready_to_publish')
+SUPPLY_WEEKDAY=3  # Thursday, datetime.weekday()
+PRODUCTION_WEEKDAYS={4,5,6}  # Friday through Sunday
 
 def schema(app):
     app.db.executescript('''
@@ -44,7 +46,7 @@ def create_plan(app,project_ids,now,plan_id=None):
         app.db.execute('INSERT OR IGNORE INTO weekly_plans VALUES(?,?,?,"producing",14,0,0,?,?,NULL)',(ident,start.isoformat(),'Asia/Shanghai',utcnow(),utcnow()))
         app.db.execute('UPDATE weekly_plans SET state="producing",updated_at=?,error=NULL WHERE id=?',(utcnow(),ident))
         for i,pid in enumerate(project_ids[:14]):
-            day=(start+timedelta(days=i//2)).isoformat();role='primary' if i%2==0 else 'backup'
+            primary=i<7;day=(start+timedelta(days=i if primary else i-7)).isoformat();role='primary' if primary else 'backup'
             app.db.execute('INSERT OR IGNORE INTO weekly_slots VALUES(?,?,?,?,?,?,?)',(ident,day,role,None,pid,'pending',i))
         app.event('weekly_plan_created',{'plan_id':ident,'week_start':start.isoformat(),'slots':14,'timezone':'Asia/Shanghai'})
     return ident
@@ -63,7 +65,7 @@ def supply(root,now=None,force=False):
         schema(app);current=active(app)
         if current and current['state']!='supplying':return {'state':current['state'],'plan_id':current['id'],'reused':True}
         if not current:
-            if not force and now.astimezone(TZ).weekday()!=6:return {'state':'not_due'}
+            if not force and now.astimezone(TZ).weekday()!=SUPPLY_WEEKDAY:return {'state':'not_due'}
             create_supply_checkpoint(app,now)
         qualified=durable_candidates(public)
         if len(qualified)<14:

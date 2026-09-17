@@ -1,7 +1,7 @@
 name: Weekly 14-candidate content cycle
 on:
   schedule:
-    # 09:00 Asia/Shanghai. Sunday creates the plan; daily runs resume checkpoints.
+    # 09:00 Asia/Shanghai. Thursday starts supply; Friday-Sunday produce.
     - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
@@ -45,14 +45,17 @@ jobs:
         run: python -m unittest test_weekly_automation test_ai_guardrails test_image_policy test_six_project_production
       - name: Supply inventory and create/reuse weekly checkpoint
         run: python weekly_automation.py supply --root runtime ${{ inputs.force_start && '--force' || '' }}
-      - name: Detect an active production checkpoint
+      - name: Detect an active production checkpoint in the Friday-Sunday window
         id: checkpoint
         run: |
           python - <<'PY'
           import os,sqlite3
+          from datetime import datetime,timezone
+          from zoneinfo import ZoneInfo
           db=sqlite3.connect('runtime/live_ai/content.sqlite')
           active=db.execute("SELECT 1 FROM weekly_plans WHERE state IN ('producing','recoverable') LIMIT 1").fetchone()
-          with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('active='+('true' if active else 'false')+'\n')
+          production_day=datetime.now(timezone.utc).astimezone(ZoneInfo('Asia/Shanghai')).weekday() in (4,5,6)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('active='+('true' if active and production_day else 'false')+'\n')
           PY
       - name: Persist inventory and plan before AI
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
