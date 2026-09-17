@@ -70,6 +70,7 @@ def sync_qualified(app,store=None,project_ids=None):
 
 
 def restore_missing(app,store=None,asset_ids=None):
+    if asset_ids is not None and not asset_ids:return 0
     store=store or GitHubReleaseStore();restored=0
     for row in app.rows('assets'):
         if asset_ids is not None and row['id'] not in asset_ids:continue
