@@ -12,8 +12,9 @@ def run(root,url,request_id):
     url=public_url(url)
     restore(root,Path('cloud-seed.zip'));app=init_mock(Path(root)/'public_test',base=root,count=0);store=GitHubReleaseStore()
     try:
-        for event in app.rows('events'):
-            if event['kind']=='url_project_imported' and event['data'].get('request_id')==request_id:
+        events=[dict(row)|{'data':json.loads(row['data'])} for row in app.db.execute('SELECT kind,data FROM events WHERE kind=?',('url_project_imported',))]
+        for event in events:
+            if event['data'].get('request_id')==request_id:
                 return {'request_id':request_id,'result':{'status':'reused_request'},'ai_calls':0,'publications':0}
         existing=next((p for p in app.rows('projects') if canonical(p['data'].get('source',''))==canonical(url)),None)
         if existing:
