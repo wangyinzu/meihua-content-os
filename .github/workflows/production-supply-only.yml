@@ -1,0 +1,57 @@
+name: Production supply only
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+
+jobs:
+  supply:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLOUD_CHECKPOINT_MAX_MB: '128'
+      # Deliberately no AI provider or API key is exposed to this job.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Restore durable state
+        run: python cloud_v1.py restore --root runtime
+      - name: Run bounded Production Discovery and supply
+        run: python weekly_automation.py supply --root runtime
+      - name: Persist durable state and supply checkpoint
+        run: |
+          python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
+          python cloud_checkpoint.py pack runtime state.zip
+      - name: Upload disposable checkpoint cache
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-supply-checkpoint
+          path: state.zip
+          retention-days: 3
+          if-no-files-found: error
+      - name: Refresh Control Center projection
+        if: always()
+        run: gh workflow run control-center-projection.yml --ref main
+      - name: Supply-only safety summary
+        if: always()
+        run: |
+          {
+            echo '## Production Supply Only'
+            echo
+            echo 'AI Gate: not invoked'
+            echo 'AI Provider: not configured'
+            echo 'Publishing: not invoked'
+            echo 'Weekly production command: not invoked'
+          } >> "$GITHUB_STEP_SUMMARY"
