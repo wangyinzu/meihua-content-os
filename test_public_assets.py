@@ -9,6 +9,7 @@ from fixtures import init_mock
 from public_assets import DEFAULT,Page,collect,discover,ingest,public_url,source_adapter
 from content_os import dump
 from ai_decision import context,run
+from architecture_source_registry import SOURCES,active_source_urls
 
 
 class PublicAssetTests(unittest.TestCase):
@@ -88,6 +89,16 @@ class PublicAssetTests(unittest.TestCase):
                          ['https://archinect.com/firms/project/123/sample-building/456'])
         self.assertEqual(source_adapter('https://worldarchitecture.org/').discover(Client(),'https://worldarchitecture.org/',5),
                          ['https://worldarchitecture.org/architecture-projects/abc/sample-project-pages.html'])
+    def test_registry_activates_only_measured_high_density_sources(self):
+        self.assertGreaterEqual(len(SOURCES),10)
+        self.assertEqual(active_source_urls(),['https://www.sasaki.com/projects/','https://www.gensler.com/projects'])
+        self.assertTrue(all(s['nine_image_rate']>0 for s in SOURCES if s['status']=='active'))
+    def test_sasaki_adapter_excludes_language_duplicates(self):
+        class Client:
+            def get(self,url,limit=0):
+                return url,'text/html',b'<a href="/projects/sample">EN</a><a href="/zh/projects/sample">ZH</a>'
+        self.assertEqual(source_adapter('https://www.sasaki.com/projects/').discover(Client(),'https://www.sasaki.com/projects/',5),
+                         ['https://www.sasaki.com/projects/sample'])
     def test_collection_discovers_all_sources_before_round_robin_ingest(self):
         self.app.config['public_collection']={'enabled':True,'sources':['https://one.example/projects','https://two.example/projects'],
             'pages_per_source':1,'projects_per_run':1,'images_per_project':16}

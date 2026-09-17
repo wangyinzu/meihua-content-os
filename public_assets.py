@@ -16,13 +16,14 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from PIL import Image
 from content_os import dump, utcnow
 from fixtures import dhash
+from architecture_source_registry import active_source_urls
 
 AGENT = 'MeihuaContentOS-Research/1.0'
 DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com',
            'https://www.dezeen.com/architecture/', 'https://www.designboom.com/architecture/',
            'https://architizer.com/projects/', 'https://divisare.com/villas', 'https://divisare.com/single-family-houses',
            'https://archinect.com/home/projects', 'https://worldarchitecture.org/',
-           'https://www.e-architect.com/projects', 'https://www.metalocus.es/en'],
+           'https://www.e-architect.com/projects', 'https://www.metalocus.es/en']+active_source_urls(),
            'projects_per_run': 2, 'pages_per_source': 4, 'images_per_project': 16,
            'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
 
@@ -123,10 +124,24 @@ class WorldArchitectureSourceAdapter(HTMLSourceAdapter):
         return links[:limit]
 
 
+class SasakiSourceAdapter(HTMLSourceAdapter):
+    def discover(self,client,url,limit):
+        final,kind,raw=client.get(url)
+        if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
+        page=Page(final,raw.decode('utf-8','replace'));host=urlsplit(final).netloc;links=[]
+        for link in page.links:
+            u=urlsplit(link)
+            if u.scheme=='https' and u.netloc==host and re.match(r'^/projects/[^/]+/?$',u.path):
+                c=canonical(link)
+                if c not in links:links.append(c)
+        return links[:limit]
+
+
 SOURCE_ADAPTERS = {'generic': HTMLSourceAdapter(), 'jumaarchitects.be': JumaSourceAdapter(),
                    'www.archdaily.com': HTMLSourceAdapter(), 'www.dezeen.com': HTMLSourceAdapter(),
                    'www.e-architect.com': EArchitectSourceAdapter(), 'www.metalocus.es': MetalocusSourceAdapter(),
-                   'archinect.com': ArchinectSourceAdapter(), 'worldarchitecture.org': WorldArchitectureSourceAdapter()}
+                   'archinect.com': ArchinectSourceAdapter(), 'worldarchitecture.org': WorldArchitectureSourceAdapter(),
+                   'www.sasaki.com': SasakiSourceAdapter()}
 
 
 def source_adapter(url):return SOURCE_ADAPTERS.get(urlsplit(url).hostname,SOURCE_ADAPTERS['generic'])
