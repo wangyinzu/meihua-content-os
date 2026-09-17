@@ -17,11 +17,15 @@ def run(root):
         # original bytes no longer exist. Revisit only that recorded project
         # URL, under the unchanged 12 MB/image and 60 MB/batch limits. This is
         # recovery of the same project, not Discovery of a new candidate.
+        report_path=app.root/'public_collection_report.json';recover_ids=set()
+        if report_path.exists():
+            report=json.loads(report_path.read_text(encoding='utf-8'))
+            recover_ids={r.get('project_id') for r in report.get('results',[]) if r.get('image_check',{}).get('effective_count',0)>=9}
         recovered=[]
         client=PublicClient(60*1024**2)
         for project in list(app.rows('projects')):
             data=project['data'];assets=[a for a in app.rows('assets') if a['project_id']==project['id']]
-            if not data.get('public_collection') or not assets or all((app.root/a['data'].get('path','')).is_file() or a['data'].get('durable_store') for a in assets):continue
+            if project['id'] not in recover_ids or not data.get('public_collection') or not assets or all((app.root/a['data'].get('path','')).is_file() or a['data'].get('durable_store') for a in assets):continue
             source=data.get('source');_discard_project_assets(app,project['id'])
             outcome=ingest(app,client,source,DEFAULT|{'replenish':True,'images_per_project':16,'pages_per_source':4})
             recovered.append({'project_id':project['id'],'source':source,'status':outcome.get('status')})
