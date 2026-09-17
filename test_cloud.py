@@ -66,7 +66,7 @@ class CloudTests(unittest.TestCase):
             def get(self,name,target):Path(target).parent.mkdir(parents=True,exist_ok=True);Path(target).write_bytes(self.data[name])
         store=Store();result=sync_qualified(self.app,store,{project['id']})
         self.assertEqual(result['qualified_projects'],1)
-        row=self.app.rows('assets')[0];self.assertEqual(row['data']['durable_store'],STORE)
+        row=next(a for a in self.app.rows('assets') if a['project_id']==project['id']);self.assertEqual(row['data']['durable_store'],STORE)
         path=self.app.root/row['data']['path'];path.unlink();self.assertEqual(restore_missing(self.app,store),1);self.assertTrue(path.exists())
     def test_checkpoint_rejects_tampered_file(self):
         path=Path(self.tmp.name)/'bad.zip'

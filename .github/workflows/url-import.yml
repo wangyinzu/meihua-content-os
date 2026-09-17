@@ -34,8 +34,8 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - name: Import one operator-provided public project URL
         env:
-          PROJECT_URL: ${{ inputs.project_url || github.event.client_payload.project_url }}
-          REQUEST_ID: ${{ inputs.request_id || github.event.client_payload.request_id }}
+          PROJECT_URL: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.project_url || inputs.project_url }}
+          REQUEST_ID: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || inputs.request_id }}
         run: python cloud_url_import.py --root runtime --url "$PROJECT_URL" --request-id "$REQUEST_ID"
       - name: Pack disposable recovery cache
         run: python cloud_checkpoint.py pack runtime state.zip
