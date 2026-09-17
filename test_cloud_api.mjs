@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {authenticate,change,validateControl} from './cloud_api/shared.js';
 import {imageType} from './functions/api/asset.js';
+import {attachAssetRoutes} from './functions/api/live.js';
 const env={CF_ACCESS_TEAM_DOMAIN:'unit.cloudflareaccess.com',CF_ACCESS_AUD:'test-aud',GITHUB_CONTROL_TOKEN:'test-only',CONTROL_ALLOWED_EMAIL:'owner@example.test'};
 const key=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const jwk=await crypto.subtle.exportKey('jwk',key.publicKey);jwk.kid='unit';
@@ -29,6 +30,8 @@ assert.equal(imageType(Uint8Array.from([0x89,0x50,0x4e,0x47])),'image/png');coun
 assert.equal(imageType(Uint8Array.from([0x52,0x49,0x46,0x46,0,0,0,0,0x57,0x45,0x42,0x50])),'image/webp');count++;
 assert.equal(imageType(Uint8Array.from([0,0,0,0,0x66,0x74,0x79,0x70,0x61,0x76,0x69,0x66])),'image/avif');count++;
 assert.equal(imageType(Uint8Array.from([1,2,3,4])),null);count++;
+const routed=attachAssetRoutes({projects:[{assets:[{id:'asset-one',available:false,durable_asset_id:42}]}]});
+assert.equal(routed.projects[0].assets[0].public_image,'/api/asset?id=asset-one');assert.equal(routed.projects[0].assets[0].available,true);assert.equal('durable_asset_id' in routed.projects[0].assets[0],false);count++;
 const ui=readFileSync(new URL('./control-center/app.js',import.meta.url),'utf8');
 assert.match(ui,/journalLimit=6/);assert.match(ui,/id="journalMore"/);count++;
 assert.match(ui,/getBoundingClientRect\(\).*e\.clientX<r\.left/);count++;

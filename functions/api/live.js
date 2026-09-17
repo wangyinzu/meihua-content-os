@@ -1,12 +1,15 @@
 import {authenticate,file,github,validateControl,reply,failure} from '../../cloud_api/shared.js';
+export function attachAssetRoutes(state){
+ for(const project of state.projects||[])for(const asset of project.assets||[]){
+  if(asset.durable_asset_id){asset.public_image=`/api/asset?id=${encodeURIComponent(asset.id)}`;asset.available=true;}
+  delete asset.durable_asset_id;
+ }
+ return state;
+}
 export async function onRequestGet({request,env}){try{
  await authenticate(request,env);
  const [view,control,runs]=await Promise.all([file(env,'cockpit-view.json'),file(env,'control-plane.json'),github(env,'actions/runs?per_page=10')]);
- const c=validateControl(control.value),state=view.value;
- for(const project of state.projects||[])for(const asset of project.assets||[]){
-  if(asset.durable_asset_id)asset.public_image=`/api/asset?id=${encodeURIComponent(asset.id)}`;
-  delete asset.durable_asset_id;
- }
+ const c=validateControl(control.value),state=attachAssetRoutes(view.value);
  state.origin={...state.origin,writable:true,kind:'cloud_live',label:'云端最新持久化记录',checked_at:new Date().toISOString()};
  state.paused=c.paused;state.controls={...state.controls,ai_enabled:c.ai_enabled,publishing_disabled:true};
  state.control_version=control.sha;state.integration_ready=true;
