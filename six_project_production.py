@@ -13,7 +13,7 @@ from persistence import GitHubBranchStore,export_state
 from nine_image_ai import batches,check_visual,combine_reviews,resume_call,VISUAL_PROMPT
 from fixtures import init_mock
 
-CAPS={'daily_cost':65,'weekly_cost':65,'dry_run_total_cost':65}
+CAPS={'daily_cost':25,'weekly_cost':25,'dry_run_total_cost':25}
 
 def durable_candidates(app):
     qualified=[]
@@ -112,7 +112,7 @@ def produce(app,pid,now):
     return {'project_id':pid,'content_id':cid,'status':status,'decision_id':decision,'review':review,'call_ids':calls}
 
 def execute(root):
-    if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_65')!='1':raise ValueError('production_budget_authorization_required')
+    if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_25')!='1':raise ValueError('production_budget_authorization_required')
     root=Path(root);public=init_mock(root/'public_test',base=root,count=0);app=PreparationRuntime(root/'live_ai');report={'publishing_disabled':True,'results':[]}
     try:
         schema(app);migrate(app);cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'));cfg.update(CAPS);(app.root/'ai_config.json').write_text(dump(cfg),encoding='utf-8')
