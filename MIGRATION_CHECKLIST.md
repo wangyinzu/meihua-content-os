@@ -61,13 +61,14 @@
 - [x] 首次生产已更新到 Run #11 后状态：30 calls、11 completed、19 failed、0 ready-to-publish，Provider Timeout 为主要瓶颈。
 - [x] 素材严格库存 7、生产/Mock 数据隔离、durable asset 与 checkpoint 分工已记录。
 - [x] Control Center 实时 API、图片修复、缓存、Access、Toronto edge 与响应式收尾已记录。
-- [x] 功能基线 commit：`main:6583db9`、`control-center-pages:9d72221`、`content-os-data:c3527bb`；交接文档以 `main` 当前 HEAD 为准。
-- [x] 最新测试：Python 225/225；Cloudflare/API 26/26。
+- [x] 功能基线 commit：`main:6583db9`、`control-center-pages:9d72221`、`content-os-data:c3527bb`；交接与可移植测试基线为 `main:63bcddb`。
+- [x] Fresh clone 曾因 `.gitignore` 排除本机 `media/` 测试样本而失败；`63bcddb` 已提交 10 张明确标记为 Mock 的轻量夹具，并为缺失样本提供确定性生成逻辑，不影响生产资产与 Discovery。
+- [x] 从远端全新 clone 实测：Python 225/225；Cloudflare/API 26/26；三个分支均可独立恢复。
 - [x] Autonomous 当前 ON、AI Gate OFF、Publishing OFF；状态均在云端持久化。
 
 ### Fresh Agent Takeover Simulation 判据
 
-全新电脑只需 GitHub 仓库和本交接包即可完成只读理解、分支恢复、无 Secret 测试、状态解析和修改方案；获得 GitHub push/Actions 与 Cloudflare Pages/Access 授权后，可以修改、测试、部署和回滚 backend、Web App、Functions、workflows 与控制配置。AI Secret 由所有者留在 GitHub Actions，Agent无需获得其值；真实 AI、预算提高和发布仍需任务级批准。
+全新电脑只需 GitHub 仓库和本交接包即可完成只读理解、三分支恢复、无 Secret 全量测试、状态解析和修改方案；该路径已在独立 fresh clone 中实测通过。获得 GitHub push/Actions 与 Cloudflare Pages/Access 授权后，可以修改、测试、部署和回滚 backend、Web App、Functions、workflows 与控制配置。AI Secret 由所有者留在 GitHub Actions，Agent无需获得其值；真实 AI、预算提高和发布仍需任务级批准。
 
 接管仍有两个外部边界：真实 Provider 稳定性未通过首次六项目验收；抖音/小红书没有官方自动发布权限。两者不阻断代码、部署和日常 Weekly scheduler 的接管，但会分别限制真实内容完成率和最后自动提交。
 
