@@ -28,15 +28,17 @@ export async function file(env,name,fetcher=fetch){const r=await github(env,`con
 export function validateControl(c){if(c.version!==1||['paused','ai_enabled','publishing_disabled'].some(k=>typeof c[k]!=='boolean')||c.publishing_disabled!==true)throw new Fault('control_invalid');return c}
 export function change(c,body,actor,now=Date.now()){
  validateControl(c);
- if(body.confirmed!==true||!['pause','resume','ai_off','ai_on','import_url'].includes(body.action)||!/^[-a-zA-Z0-9]{16,80}$/.test(body.request_id||''))throw new Fault('invalid_control',400);
+ if(body.confirmed!==true||!['pause','resume','ai_off','ai_on','import_url','swap_weekly'].includes(body.action)||!/^[-a-zA-Z0-9]{16,80}$/.test(body.request_id||''))throw new Fault('invalid_control',400);
  let project;
  if(body.action==='import_url')try{project=new URL(body.project_url);if(project.protocol!=='https:'||project.username||project.password||project.port||body.project_url.length>2048)throw Error()}catch{throw new Fault('invalid_project_url',400)}
+ if(body.action==='swap_weekly'&&(!/^week-\d{4}-\d{2}-\d{2}$/.test(body.plan_id||'')||!/^\d{4}-\d{2}-\d{2}$/.test(body.day||'')))throw new Fault('invalid_weekly_swap',400);
  const old=c.receipts||[];const prev=old.find(r=>r.id===body.request_id);
  if(prev){if(prev.action!==body.action||prev.actor!==actor.sub)throw new Fault('request_conflict',409);return {value:c,reused:true}}
  if(c.changed_at&&now-Date.parse(c.changed_at)<5000)throw new Fault('control_rate_limited',429);
  const next={...c,changed_at:new Date(now).toISOString()};
- if(body.action==='pause'||body.action==='resume')next.paused=body.action==='pause';else if(body.action!=='import_url')next.ai_enabled=body.action==='ai_on';
+ if(body.action==='pause'||body.action==='resume')next.paused=body.action==='pause';else if(!['import_url','swap_weekly'].includes(body.action))next.ai_enabled=body.action==='ai_on';
  if(body.action==='import_url')next.pending_import={request_id:body.request_id,project_url:project.href,requested_at:next.changed_at};
+ if(body.action==='swap_weekly')next.pending_weekly_swap={request_id:body.request_id,plan_id:body.plan_id,day:body.day,requested_at:next.changed_at};
  next.receipts=[...old,{id:body.request_id,action:body.action,actor:actor.sub,at:next.changed_at,...(project?{source_host:project.hostname}:{}),before:{paused:c.paused,ai_enabled:c.ai_enabled},after:{paused:next.paused,ai_enabled:next.ai_enabled}}].slice(-100);
  return {value:next,reused:false};
 }

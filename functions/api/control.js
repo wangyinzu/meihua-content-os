@@ -11,5 +11,6 @@ export async function onRequestPost({request,env}){try{
  // Persist the auditable private request before dispatch. The runner reads this
  // record because repository-dispatch payloads are not reliable on every proxy.
  if(body.action==='import_url')await github(env,'dispatches',{method:'POST',body:JSON.stringify({event_type:'content_os_url_import'})});
- return reply({ok:true,message:body.action==='import_url'?'项目链接已进入云端验证队列。':'云端闸门已保存；不会自动启动或重跑任务。'});
+ if(body.action==='swap_weekly')await github(env,'dispatches',{method:'POST',body:JSON.stringify({event_type:'content_os_weekly_swap'})});
+ return reply({ok:true,message:body.action==='import_url'?'项目链接已进入云端验证队列。':body.action==='swap_weekly'?'主稿与备选切换已进入云端队列，不会重新生成内容。':'云端闸门已保存；不会自动启动或重跑任务。'});
  }catch(e){return failure(e)}}
