@@ -47,26 +47,27 @@ class GitHubReleaseStore:
         Path(target).parent.mkdir(parents=True,exist_ok=True);Path(target).write_bytes(raw)
 
 
-def _qualified(app,project_id):
+def _accepted(app,project_id):
     from image_policy import assess
     rows=[a for a in app.rows('assets') if a['project_id']==project_id and (app.root/a['data'].get('path','')).is_file()]
-    return assess(app,rows,project_id)['effective_count']>=9
+    result=assess(app,rows,project_id)
+    return set(result['accepted_ids']) if result['effective_count']>=9 else set()
 
 
 def sync_qualified(app,store=None,project_ids=None):
     store=store or GitHubReleaseStore();wanted=set(project_ids or [p['id'] for p in app.rows('projects') if p['data'].get('public_collection')])
-    qualified={pid for pid in wanted if _qualified(app,pid)};uploaded=0
+    accepted={pid:_accepted(app,pid) for pid in wanted};accepted={pid:ids for pid,ids in accepted.items() if ids};uploaded=0
     with app.db:
         for row in app.rows('assets'):
-            if row['project_id'] not in qualified:continue
+            if row['id'] not in accepted.get(row['project_id'],set()):continue
             data=row['data'];path=app.root/data['path']
             if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=data.get('sha256'):raise RuntimeError('qualified_asset_bytes_invalid')
             name=data['sha256']+path.suffix.lower();stored=store.put(path,name)
             if data.get('durable_store')!=STORE or data.get('durable_asset_name')!=name:
                 data.update(durable_store=STORE,durable_asset_name=name,durable_asset_id=stored['asset_id'],durable_verified_at=utcnow())
                 app.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(data),row['id']));uploaded+=1
-        if uploaded:app.event('qualified_assets_persisted',{'projects':len(qualified),'assets':uploaded,'store':STORE})
-    return {'qualified_projects':len(qualified),'assets_marked':uploaded,'store':STORE}
+        if uploaded:app.event('qualified_assets_persisted',{'projects':len(accepted),'assets':uploaded,'store':STORE})
+    return {'qualified_projects':len(accepted),'assets_marked':uploaded,'store':STORE}
 
 
 def restore_missing(app,store=None,asset_ids=None):
