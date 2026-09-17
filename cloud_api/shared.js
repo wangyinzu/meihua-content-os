@@ -36,6 +36,7 @@ export function change(c,body,actor,now=Date.now()){
  if(c.changed_at&&now-Date.parse(c.changed_at)<5000)throw new Fault('control_rate_limited',429);
  const next={...c,changed_at:new Date(now).toISOString()};
  if(body.action==='pause'||body.action==='resume')next.paused=body.action==='pause';else if(body.action!=='import_url')next.ai_enabled=body.action==='ai_on';
+ if(body.action==='import_url')next.pending_import={request_id:body.request_id,project_url:project.href,requested_at:next.changed_at};
  next.receipts=[...old,{id:body.request_id,action:body.action,actor:actor.sub,at:next.changed_at,...(project?{source_host:project.hostname}:{}),before:{paused:c.paused,ai_enabled:c.ai_enabled},after:{paused:next.paused,ai_enabled:next.ai_enabled}}].slice(-100);
  return {value:next,reused:false};
 }
