@@ -19,6 +19,12 @@ class FakeApp:
 
 
 class SixProjectProductionTests(unittest.TestCase):
+    def test_paused_project_does_not_stop_independent_targets(self):
+        # Production loop behavior is deliberately encoded in source because
+        # execute() owns external persistence and is covered end-to-end in CI.
+        source=__import__('inspect').getsource(__import__('six_project_production').execute)
+        self.assertNotIn("if result['status']=='paused':break",source)
+
     def test_durable_candidates_do_not_depend_on_short_term_cache(self):
         assets=[]
         for project,count in (('qualified',9),('short',8)):

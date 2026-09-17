@@ -105,7 +105,9 @@ def execute(root):
             except Exception as exc:
                 result={'project_id':pid,'status':'paused','reason':str(exc) if isinstance(exc,(AIUnavailable,ValueError)) else type(exc).__name__}
             report['results'].append(result);GitHubBranchStore().save(export_state(root))
-            if result['status']=='paused':break
+            # A provider failure for one project must not strand the remaining
+            # independent projects. Their own calls still pass through the
+            # normal budget, frequency, retry and deduplication guards.
         report['usage']=usage(app,datetime.now(timezone.utc));report['complete']=len(report['results'])==6 and all(r['status'] in ('needs_approval','reused_completed') for r in report['results'])
         with app.db:app.event('six_project_production',report)
     finally:public.close();app.close();GitHubBranchStore().save(export_state(root));(root/'six_project_production.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
