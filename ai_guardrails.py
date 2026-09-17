@@ -114,7 +114,7 @@ def cached(app,p):
 
 def check_budget(app,p,config):
     total_cap=config.get('dry_run_total_cost',5)
-    authorized_cap=60 if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_60')=='1' else 63 if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_63')=='1' else 25 if os.environ.get("NINE_IMAGE_PERIOD_BUDGET_25")=="1" else 20
+    authorized_cap=63 if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_63')=='1' else 25 if os.environ.get("NINE_IMAGE_PERIOD_BUDGET_25")=="1" else 20
     if type(total_cap) not in (int,float) or not math.isfinite(total_cap) or not 0<total_cap<=authorized_cap:
         raise GuardBlocked('invalid_dry_run_total_budget')
     now=p['now'];local=now.astimezone(SHANGHAI)
