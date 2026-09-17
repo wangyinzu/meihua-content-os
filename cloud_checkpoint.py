@@ -23,7 +23,10 @@ def pack(root,target):
     with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as z:
         for p in files:z.write(p,p.relative_to(root))
         z.writestr('checkpoint-manifest.json',json.dumps(manifest))
-    limit=min(64,int(os.environ.get('CLOUD_CHECKPOINT_MAX_MB','40')))
+    # This is a short-lived Actions cache, not the per-run network budget and
+    # not the durable business-data store. Bound it independently so verified
+    # original images can survive between continuation batches.
+    limit=min(128,int(os.environ.get('CLOUD_CHECKPOINT_MAX_MB','40')))
     if target.stat().st_size>limit*1024**2:raise ValueError('Checkpoint exceeds zero-cost storage allocation; do not upload')
 
 
