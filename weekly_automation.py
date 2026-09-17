@@ -1,0 +1,131 @@
+"""Resumable 7-day, primary-plus-backup production orchestration."""
+import argparse,json,os
+from datetime import date,datetime,timedelta,timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from content_os import dump,utcnow
+from fixtures import init_mock
+from live_ai_dry_run import PreparationRuntime
+from persistence import GitHubBranchStore,export_state
+from public_assets import collect as discover
+from durable_assets import GitHubReleaseStore,sync_qualified
+from six_project_production import durable_candidates,transfer,produce
+
+TZ=ZoneInfo('Asia/Shanghai')
+TERMINAL=('needs_approval','ready_to_publish')
+
+def schema(app):
+    app.db.executescript('''
+    CREATE TABLE IF NOT EXISTS weekly_plans(
+      id TEXT PRIMARY KEY,week_start TEXT NOT NULL,timezone TEXT NOT NULL,state TEXT NOT NULL,
+      expected INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL,updated_at TEXT NOT NULL,error TEXT);
+    CREATE TABLE IF NOT EXISTS weekly_slots(
+      plan_id TEXT NOT NULL REFERENCES weekly_plans(id),day TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('primary','backup')),content_id TEXT,
+      project_id TEXT NOT NULL,status TEXT NOT NULL,ordinal INTEGER NOT NULL,
+      PRIMARY KEY(plan_id,day,role),UNIQUE(plan_id,project_id));
+    ''')
+
+def next_monday(now):
+    local=now.astimezone(TZ).date()
+    return local+timedelta(days=(7-local.weekday())%7 or 7)
+
+def active(app):
+    return app.db.execute("SELECT * FROM weekly_plans WHERE state IN ('supplying','producing','recoverable') ORDER BY week_start DESC LIMIT 1").fetchone()
+
+def create_plan(app,project_ids,now,plan_id=None):
+    if plan_id:
+        row=app.db.execute('SELECT week_start FROM weekly_plans WHERE id=?',(plan_id,)).fetchone()
+        if not row:raise ValueError('weekly_plan_missing')
+        start=date.fromisoformat(row['week_start']);ident=plan_id
+    else:start=next_monday(now);ident='week-'+start.isoformat()
+    with app.db:
+        app.db.execute('INSERT OR IGNORE INTO weekly_plans VALUES(?,?,?,"producing",14,0,0,?,?,NULL)',(ident,start.isoformat(),'Asia/Shanghai',utcnow(),utcnow()))
+        app.db.execute('UPDATE weekly_plans SET state="producing",updated_at=?,error=NULL WHERE id=?',(utcnow(),ident))
+        for i,pid in enumerate(project_ids[:14]):
+            day=(start+timedelta(days=i//2)).isoformat();role='primary' if i%2==0 else 'backup'
+            app.db.execute('INSERT OR IGNORE INTO weekly_slots VALUES(?,?,?,?,?,?,?)',(ident,day,role,None,pid,'pending',i))
+        app.event('weekly_plan_created',{'plan_id':ident,'week_start':start.isoformat(),'slots':14,'timezone':'Asia/Shanghai'})
+    return ident
+
+def create_supply_checkpoint(app,now):
+    start=next_monday(now);ident='week-'+start.isoformat()
+    with app.db:
+        app.db.execute('INSERT OR IGNORE INTO weekly_plans VALUES(?,?,?,"supplying",14,0,0,?,?,NULL)',(ident,start.isoformat(),'Asia/Shanghai',utcnow(),utcnow()))
+        app.event('weekly_supply_started',{'plan_id':ident,'week_start':start.isoformat(),'required':14,'timezone':'Asia/Shanghai'})
+    return ident
+
+def supply(root,now=None,force=False):
+    now=now or datetime.now(timezone.utc);root=Path(root)
+    public=init_mock(root/'public_test',base=root,count=0);app=PreparationRuntime(root/'live_ai')
+    try:
+        schema(app);current=active(app)
+        if current and current['state']!='supplying':return {'state':current['state'],'plan_id':current['id'],'reused':True}
+        if not current:
+            if not force and now.astimezone(TZ).weekday()!=6:return {'state':'not_due'}
+            create_supply_checkpoint(app,now)
+        qualified=durable_candidates(public)
+        if len(qualified)<14:
+            report=discover(public,force=False)
+            qualified=durable_candidates(public)
+            if qualified:sync_qualified(public,GitHubReleaseStore(),set(qualified))
+        if len(qualified)<14:
+            with app.db:app.event('weekly_supply_insufficient',{'qualified':len(qualified),'required':14})
+            return {'state':'needs_assets','qualified':len(qualified),'required':14}
+        for pid in qualified[:14]:transfer(public,app,pid)
+        ident=create_plan(app,qualified[:14],now,current['id'] if current else None)
+        return {'state':'producing','plan_id':ident,'qualified':len(qualified)}
+    finally:
+        public.close();app.close()
+
+def refresh(app,plan_id,error=None):
+    rows=app.db.execute('SELECT status FROM weekly_slots WHERE plan_id=?',(plan_id,)).fetchall()
+    complete=sum(r['status'] in TERMINAL for r in rows);failed=sum(r['status'] in ('recoverable','failed') for r in rows)
+    state='needs_approval' if complete==14 else 'recoverable' if failed else 'producing'
+    app.db.execute('UPDATE weekly_plans SET state=?,completed=?,failed=?,updated_at=?,error=? WHERE id=?',(state,complete,failed,utcnow(),error,plan_id))
+    return state,complete,failed
+
+def run(root,now=None,producer=produce,persist=True):
+    now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai')
+    try:
+        schema(app);plan=active(app)
+        if not plan:return {'state':'no_active_plan'}
+        results=[]
+        for slot in app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall():
+            if slot['status'] in TERMINAL:continue
+            try:r=producer(app,slot['project_id'],now,auto_approve=False)
+            except Exception as exc:r={'project_id':slot['project_id'],'status':'recoverable','reason':type(exc).__name__}
+            status=r.get('status','recoverable')
+            if status not in TERMINAL:status='recoverable'
+            with app.db:
+                app.db.execute('UPDATE weekly_slots SET content_id=?,status=? WHERE plan_id=? AND day=? AND role=?',(r.get('content_id'),status,plan['id'],slot['day'],slot['role']))
+                state,done,failed=refresh(app,plan['id'],r.get('reason'))
+                app.event('weekly_slot_updated',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':r.get('content_id'),'status':status})
+            results.append(r)
+            if persist:GitHubBranchStore().save(export_state(root))
+        state,done,failed=refresh(app,plan['id'])
+        with app.db:app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'publishing_disabled':True})
+        return {'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'results':results,'publishing_disabled':True}
+    finally:
+        app.close()
+
+def swap(app,plan_id,day):
+    schema(app);rows=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? AND day=? ORDER BY role',(plan_id,day)).fetchall()
+    if len(rows)!=2 or {r['role'] for r in rows}!={'primary','backup'}:raise ValueError('weekly_day_slots_missing')
+    with app.db:
+        temporary=day+'#swap'
+        app.db.execute("UPDATE weekly_slots SET day=? WHERE plan_id=? AND day=? AND role='primary'",(temporary,plan_id,day))
+        app.db.execute("UPDATE weekly_slots SET role='primary' WHERE plan_id=? AND day=? AND role='backup'",(plan_id,day))
+        app.db.execute("UPDATE weekly_slots SET day=?,role='backup' WHERE plan_id=? AND day=?",(day,plan_id,temporary))
+        app.event('weekly_primary_swapped',{'plan_id':plan_id,'day':day})
+
+def execute(root,force=False):
+    root=Path(root);result=supply(root,force=force)
+    if result.get('state')=='producing' or result.get('reused'):result=run(root)
+    GitHubBranchStore().save(export_state(root));return result
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');a=p.parse_args()
+    result=supply(a.root,force=a.force) if a.command=='supply' else run(a.root) if a.command=='run' else execute(a.root,a.force)
+    print(json.dumps(result,ensure_ascii=False))

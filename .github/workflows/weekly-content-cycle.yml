@@ -1,0 +1,76 @@
+name: Weekly 14-candidate content cycle
+on:
+  schedule:
+    # 09:00 Asia/Shanghai. Sunday creates the plan; daily runs resume checkpoints.
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      force_start:
+        description: Start a new week outside the Sunday schedule
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  weekly-cycle:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLOUD_CHECKPOINT_MAX_MB: '128'
+      AI_PROVIDER: openai_compatible
+      AI_BASE_URL: https://zz.liulianggu.com.cn/v1
+      AI_API_KEY: ${{ secrets.AI_API_KEY }}
+      MODEL_FAST: gpt-5.6-sol
+      MODEL_MAIN: gpt-5.6-sol
+      MODEL_REASONING: gpt-6-astra
+      NINE_IMAGE_PERIOD_BUDGET_25: '1'
+      AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[],"weekly":[],"monthly":[]}'
+      MAX_AI_CALLS_PER_HOUR: '10'
+      MAX_AI_CALLS_PER_DAY: '30'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python cloud_v1.py restore --root runtime
+      - name: Regression before production
+        run: python -m unittest test_weekly_automation test_ai_guardrails test_image_policy test_six_project_production
+      - name: Supply inventory and create/reuse weekly checkpoint
+        run: python weekly_automation.py supply --root runtime ${{ inputs.force_start && '--force' || '' }}
+      - name: Detect an active production checkpoint
+        id: checkpoint
+        run: |
+          python - <<'PY'
+          import os,sqlite3
+          db=sqlite3.connect('runtime/live_ai/content.sqlite')
+          active=db.execute("SELECT 1 FROM weekly_plans WHERE state IN ('producing','recoverable') LIMIT 1").fetchone()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('active='+('true' if active else 'false')+'\n')
+          PY
+      - name: Persist inventory and plan before AI
+        run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
+      - name: Open run-owned AI gate
+        if: steps.checkpoint.outputs.active == 'true'
+        run: python cloud_weekly_gate.py on --run-id '${{ github.run_id }}'
+      - name: Verify cloud AI admission
+        if: steps.checkpoint.outputs.active == 'true'
+        run: python -c "from cloud_control_gate import admit;admit(ai=True)"
+      - name: Continue only missing weekly stages
+        if: steps.checkpoint.outputs.active == 'true'
+        run: python weekly_automation.py run --root runtime
+      - name: Persist final checkpoint
+        if: always()
+        run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
+      - name: Close run-owned AI gate
+        if: always() && steps.checkpoint.outputs.active == 'true'
+        run: python cloud_weekly_gate.py off --run-id '${{ github.run_id }}'
+      - name: Refresh Control Center projection
+        if: always()
+        run: python cloud_cockpit_snapshot.py --root runtime --push

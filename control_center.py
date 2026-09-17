@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from urllib.parse import urlparse,parse_qs
 from persistence import validate
 ROOT=Path(__file__).resolve().parent
-TABLES=('settings','projects','assets','facts','history','contents','revisions','reviews','queue','publish_jobs','events','ai_calls','ai_call_details','ai_call_admission','ai_decisions','content_memory','strategy_memory','experiments','snapshots','notices','leases','runtime_runs','definition_versions')
+TABLES=('settings','projects','assets','facts','history','contents','revisions','reviews','queue','weekly_plans','weekly_slots','publish_jobs','events','ai_calls','ai_call_details','ai_call_admission','ai_decisions','content_memory','strategy_memory','experiments','snapshots','notices','leases','runtime_runs','definition_versions')
 
 def decode(v):
     if not isinstance(v,str):return v
@@ -95,7 +95,7 @@ def projection(root,source='cloud'):
     visual_count=sum(bool(a['visual']) for a in assets)
     stages=[('Discover','项目发现','completed' if projects else 'empty'),('Analyze','视觉理解','completed' if visual_count>=9 else 'pending'),('Rank','候选比较','evidence' if selected else 'pending'),('Select','选图与排序','completed' if previews else 'pending'),('Compose','双平台组稿','blocked' if latest_error and not previews else ('completed' if previews else 'pending')),('Review','独立审核','completed' if last_report.get('decision',{}).get('independent_review',{}).get('approved') else 'pending'),('Publish','真实发布','locked'),('Learn','效果学习','empty' if not t.get('content_memory') else 'evidence')]
     journal=[]
-    allowed={'nine_image_real_ai_result','nine_image_inventory_and_review','bounded_transient_resume','preliminary_visual_exclusion','bounded_visual_working_set','pause_changed','templates_composed','backup_verified','control_center_action','url_project_imported','qualified_assets_persisted'}
+    allowed={'nine_image_real_ai_result','nine_image_inventory_and_review','bounded_transient_resume','preliminary_visual_exclusion','bounded_visual_working_set','pause_changed','templates_composed','backup_verified','control_center_action','url_project_imported','qualified_assets_persisted','weekly_supply_started','weekly_plan_created','weekly_slot_updated','weekly_plan_checkpoint','weekly_primary_swapped','weekly_supply_insufficient'}
     for e in reversed(events):
         if e['kind'] not in allowed:continue
         d=decode(e['data']);brief={k:d[k] for k in ('status','error','task','prior_attempts','reason','project_id','paused','basis','asset_ids','exclusions','action') if k in d}
@@ -106,7 +106,17 @@ def projection(root,source='cloud'):
     origin['as_of']=recent;origin['read_at']=datetime.now(timezone.utc).isoformat()
     config=cfg.get('config.json',{});ai=cfg.get('ai_config.json',{})
     model_names=sorted({c['model'] for c in calls})
-    output={'origin':origin,'source':source,'status':'Paused' if settings.get('paused') else ('Degraded' if latest_error else 'Online'),'provider_status':'Degraded' if latest_error else 'Unknown','error':latest_error,'retry_count':retry_count,'recoverable':bool(latest_error and retry_count<3),'paused':bool(settings.get('paused')),'projects':projects,'selected_project':selected['id'] if selected else None,'content_id':cid,'stages':[{'name':n,'label':l,'state':s} for n,l,s in stages],'previews':previews,'gate':gate,'calls':calls,'journal':journal[:60],'memory':memory,'history':[dict(r,data=decode(r['data'])) for r in t.get('history',[])],'queue':t.get('queue',[]),'snapshots':[r for r in t.get('snapshots',[]) if decode(r.get('data',{})).get('source')==('mock' if source=='mock' else 'official')],'models':model_names,'limits':{k:ai.get(k) for k in ('daily_cost','weekly_cost','dry_run_total_cost','daily_tokens','weekly_tokens','timeout_seconds','maximum_attempts')},'controls':{'ai_enabled':config.get('ai_enabled',False),'discovery_enabled':config.get('public_collection',{}).get('enabled',False),'publishing_disabled':config.get('publishing_disabled',True),'autonomy':config.get('autonomy'),'local_only':True},'notices':[{'id':n['id'],'message':n['message'],'severity':n['severity']} for n in t.get('notices',[]) if not n.get('ack_at')],'runner':{'leases':t.get('leases',[]),'last_runs':t.get('runtime_runs',[])[-3:],'online_verified':False},'backups':[{'at':e['created_at'],'kind':e['kind']} for e in events if e['kind'] in ('backup_verified','restored_paused')][-5:]}
+    weekly=[];plan=next(iter(sorted(t.get('weekly_plans',[]),key=lambda x:x['week_start'],reverse=True)),None)
+    if plan:
+        revision={(r['content_id'],r['platform']):decode(r['data']) for r in t.get('revisions',[])}
+        review={(r['content_id'],r['platform']):decode(r['data']) for r in t.get('reviews',[])}
+        names={p['id']:p['name'] for p in projects}
+        for s in sorted((x for x in t.get('weekly_slots',[]) if x['plan_id']==plan['id']),key=lambda x:(x['day'],x['role'])):
+            drafts={pl:revision.get((s.get('content_id'),pl)) for pl in ('douyin','xiaohongshu')}
+            weekly.append(dict(s,project_name=names.get(s['project_id'],s['project_id']),drafts=drafts,
+              reviews={pl:(review.get((s.get('content_id'),pl)) or {}).get('status') for pl in ('douyin','xiaohongshu')}))
+    weekly_plan={'plan':dict(plan) if plan else None,'slots':weekly}
+    output={'origin':origin,'source':source,'status':'Paused' if settings.get('paused') else ('Degraded' if latest_error else 'Online'),'provider_status':'Degraded' if latest_error else 'Unknown','error':latest_error,'retry_count':retry_count,'recoverable':bool(latest_error and retry_count<3),'paused':bool(settings.get('paused')),'projects':projects,'selected_project':selected['id'] if selected else None,'content_id':cid,'stages':[{'name':n,'label':l,'state':s} for n,l,s in stages],'previews':previews,'gate':gate,'weekly_plan':weekly_plan,'calls':calls,'journal':journal[:60],'memory':memory,'history':[dict(r,data=decode(r['data'])) for r in t.get('history',[])],'queue':t.get('queue',[]),'snapshots':[r for r in t.get('snapshots',[]) if decode(r.get('data',{})).get('source')==('mock' if source=='mock' else 'official')],'models':model_names,'limits':{k:ai.get(k) for k in ('daily_cost','weekly_cost','dry_run_total_cost','daily_tokens','weekly_tokens','timeout_seconds','maximum_attempts')},'controls':{'ai_enabled':config.get('ai_enabled',False),'discovery_enabled':config.get('public_collection',{}).get('enabled',False),'publishing_disabled':config.get('publishing_disabled',True),'autonomy':config.get('autonomy'),'local_only':True},'notices':[{'id':n['id'],'message':n['message'],'severity':n['severity']} for n in t.get('notices',[]) if not n.get('ack_at')],'runner':{'leases':t.get('leases',[]),'last_runs':t.get('runtime_runs',[])[-3:],'online_verified':False},'backups':[{'at':e['created_at'],'kind':e['kind']} for e in events if e['kind'] in ('backup_verified','restored_paused')][-5:]}
     output['binding']=hashlib.sha256(json.dumps([source,settings.get('paused'),config],sort_keys=True).encode()).hexdigest()
     return clean(output),image_map
 

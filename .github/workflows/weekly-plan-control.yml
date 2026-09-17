@@ -1,0 +1,36 @@
+name: Weekly plan primary backup control
+on:
+  repository_dispatch:
+    types: [content_os_weekly_swap]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  swap:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Read authenticated swap request
+        run: |
+          git fetch origin control-center-pages
+          python - <<'PY'
+          import json,os,subprocess
+          value=json.loads(subprocess.check_output(['git','show','origin/control-center-pages:control-plane.json']))
+          request=value.get('pending_weekly_swap') or {}
+          for key in ('request_id','plan_id','day'):
+              if not request.get(key):raise SystemExit('invalid_weekly_swap_request')
+          with open(os.environ['GITHUB_ENV'],'a',encoding='utf-8') as out:
+              out.write('REQUEST_ID='+request['request_id']+'\nPLAN_ID='+request['plan_id']+'\nPLAN_DAY='+request['day']+'\n')
+          PY
+      - run: python cloud_weekly_swap.py --root runtime --request-id "$REQUEST_ID" --plan-id "$PLAN_ID" --day "$PLAN_DAY"

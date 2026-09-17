@@ -77,13 +77,14 @@ def production_candidate(app,pid):
             'templates':{pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')},
             'review':{pl:app.review(cid,pl,False)['status'] for pl in ('douyin','xiaohongshu')}}
 
-def produce(app,pid,now):
+def produce(app,pid,now,auto_approve=True):
     cid=app.generate(pid)
     if cid and all(decision_valid(app,cid,p) for p in ('douyin','xiaohongshu')):
         review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
-        if all(x['status']=='needs_approval' for x in review.values()):
+        if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
             review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
-        return {'project_id':pid,'content_id':cid,'status':'ready_to_publish' if all(x['status']=='ready_to_publish' for x in review.values()) else 'blocked','review':review,'reused_ai':True}
+        status='ready_to_publish' if all(x['status']=='ready_to_publish' for x in review.values()) else 'needs_approval' if all(x['status']=='needs_approval' for x in review.values()) else 'blocked'
+        return {'project_id':pid,'content_id':cid,'status':status,'review':review,'reused_ai':True}
     data=context(app)
     try: candidate=production_candidate(app,pid)
     except AIUnavailable: raise
@@ -107,9 +108,9 @@ def produce(app,pid,now):
     with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),pid))
     for platform,draft in result['platforms'].items():app.add_revision(cid,platform,draft)
     review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
-    if all(x['status']=='needs_approval' for x in review.values()):
+    if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
         review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
-    status='ready_to_publish' if all(x['status']=='ready_to_publish' for x in review.values()) else 'blocked'
+    status='ready_to_publish' if all(x['status']=='ready_to_publish' for x in review.values()) else 'needs_approval' if all(x['status']=='needs_approval' for x in review.values()) else 'blocked'
     return {'project_id':pid,'content_id':cid,'status':status,'decision_id':decision,'review':review,'call_ids':calls}
 
 def execute(root):

@@ -1,0 +1,25 @@
+"""Audited, run-owned AI gate toggle for weekly GitHub Actions."""
+import argparse,base64,json,os,subprocess,uuid
+from datetime import datetime,timezone
+REPO='wangyinzu/meihua-content-os';BRANCH='control-center-pages'
+def api(path,method='GET',body=None):
+    args=['gh','api',f'repos/{REPO}/{path}']
+    if method!='GET':args+=['--method',method,'--input','-']
+    p=subprocess.run(args,input=json.dumps(body) if body else None,text=True,capture_output=True,timeout=45)
+    if p.returncode:raise RuntimeError('weekly_gate_update_failed')
+    return json.loads(p.stdout)
+def update(action,run_id):
+    item=api(f'contents/control-plane.json?ref={BRANCH}');state=json.loads(base64.b64decode(item['content']))
+    if state.get('publishing_disabled') is not True or state.get('paused'):raise RuntimeError('weekly_gate_refused')
+    gate=state.get('weekly_gate')
+    if action=='on':
+        gate={'run_id':run_id,'opened_at':datetime.now(timezone.utc).isoformat()};state['weekly_gate']=gate;state['ai_enabled']=True
+    elif gate and gate.get('run_id')==run_id:
+        state['ai_enabled']=False;state.pop('weekly_gate',None)
+    else:return {'changed':False,'reason':'not_gate_owner'}
+    at=datetime.now(timezone.utc).isoformat();state['changed_at']=at
+    state.setdefault('receipts',[]).append({'id':str(uuid.uuid4()),'action':'weekly_ai_'+action,'actor':'github-actions:'+run_id,'at':at,'after':{'paused':False,'ai_enabled':state['ai_enabled']}})
+    payload={'branch':BRANCH,'sha':item['sha'],'message':f'Weekly automation AI gate {action} ({run_id})','content':base64.b64encode(json.dumps(state,separators=(',',':')).encode()).decode()}
+    api('contents/control-plane.json','PUT',payload);return {'changed':True,'ai_enabled':state['ai_enabled']}
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['on','off']);p.add_argument('--run-id',required=True);a=p.parse_args();print(json.dumps(update(a.action,a.run_id)))
