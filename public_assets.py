@@ -18,7 +18,11 @@ from content_os import dump, utcnow
 from fixtures import dhash
 
 AGENT = 'MeihuaContentOS-Research/1.0'
-DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com'],
+DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com',
+           'https://www.dezeen.com/architecture/', 'https://www.designboom.com/architecture/',
+           'https://www.architizer.com/projects/', 'https://divisare.com/projects',
+           'https://www.archinect.com/projects', 'https://worldarchitecture.org/architecture-projects',
+           'https://www.e-architect.com/projects', 'https://www.metalocus.es/en/projects'],
            'projects_per_run': 2, 'pages_per_source': 4, 'images_per_project': 16,
            'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
 
@@ -296,6 +300,7 @@ def collect(app,client=None,force=False):
     if not config['enabled']:return {'status':'disabled'}
     today=utcnow()[:10]
     checkpoint=json.loads(checkpoint_path(app).read_text(encoding='utf-8')) if checkpoint_path(app).exists() else {'processed':[],'batches':0}
+    processed=set(checkpoint.get('processed',[]))
     if not force and app.setting('public_collection_day')==today:return {'status':'already_attempted','inventory':inventory_status(app)}
     with app.db:app.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('public_collection_day',dump(today)))
     client=client or PublicClient(min(60,config['daily_download_mb'])*1024**2)
@@ -305,6 +310,8 @@ def collect(app,client=None,force=False):
     for source in config['sources'][:6]:
         try:
             for url in source_adapter(source).discover(client,source,min(4,config['pages_per_source'])):
+                if canonical(url) in processed:continue
+                processed.add(canonical(url))
                 if imported>=min(4,config['projects_per_run']):break
                 try:
                     result=ingest(app,client,url,config);results.append(result)
@@ -318,6 +325,7 @@ def collect(app,client=None,force=False):
                 except Exception as e:results.append({'source':url,'status':'skipped','reason':type(e).__name__})
         except Exception as e:results.append({'source':source,'status':'skipped','reason':type(e).__name__})
         if imported>=min(4,config['projects_per_run']):break
+    checkpoint['processed']=sorted(processed)
     checkpoint['batches']=int(checkpoint.get('batches',0))+1
     checkpoint['last_batch_at']=utcnow(); checkpoint['last_results']=len(results)
     checkpoint_path(app).write_text(json.dumps(checkpoint,ensure_ascii=False,indent=2),encoding='utf-8')

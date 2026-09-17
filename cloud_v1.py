@@ -58,7 +58,7 @@ def public_cycle(root):
         from image_policy import migrate,assess
         changed=migrate(child)
         child.config.update(ai_enabled=True,publishing_disabled=True,autonomy='human_approval',public_source_test_mode=True,
-                            public_collection={'enabled':True,'sources':['https://jumaarchitects.be/en/projects','https://www.archdaily.com','https://www.dezeen.com','https://www.designboom.com'],
+                            public_collection={'enabled':True,'sources':['https://jumaarchitects.be/en/projects','https://www.archdaily.com','https://www.dezeen.com/architecture/','https://www.designboom.com/architecture/','https://www.architizer.com/projects/','https://divisare.com/projects','https://www.archinect.com/projects','https://worldarchitecture.org/architecture-projects','https://www.e-architect.com/projects','https://www.metalocus.es/en/projects'],
                                                'pages_per_source':4,'projects_per_run':1,'images_per_project':16})
         child.config_path.write_text(json.dumps(child.config),encoding='utf-8')
         # Mock visual context may cover the whole candidate pool; real-AI limits unchanged.
