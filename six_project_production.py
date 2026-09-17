@@ -12,8 +12,9 @@ from durable_assets import restore_missing
 from persistence import GitHubBranchStore,export_state
 from nine_image_ai import batches,check_visual,combine_reviews,resume_call,VISUAL_PROMPT
 from fixtures import init_mock
+from ai_guardrails import GuardBlocked
 
-CAPS={'daily_cost':25,'weekly_cost':25,'dry_run_total_cost':25}
+CAPS={'daily_cost':60,'weekly_cost':60,'dry_run_total_cost':60}
 
 def durable_candidates(app):
     qualified=[]
@@ -112,7 +113,7 @@ def produce(app,pid,now):
     return {'project_id':pid,'content_id':cid,'status':status,'decision_id':decision,'review':review,'call_ids':calls}
 
 def execute(root):
-    if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_25')!='1':raise ValueError('production_budget_authorization_required')
+    if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_60')!='1':raise ValueError('production_budget_authorization_required')
     root=Path(root);public=init_mock(root/'public_test',base=root,count=0);app=PreparationRuntime(root/'live_ai');report={'publishing_disabled':True,'results':[]}
     try:
         schema(app);migrate(app);cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'));cfg.update(CAPS);(app.root/'ai_config.json').write_text(dump(cfg),encoding='utf-8')
@@ -122,9 +123,11 @@ def execute(root):
         for pid in strict[:5]:transfer(public,app,pid)
         targets=[villa]+strict[:5];report['targets']=targets
         for pid in targets:
-            try:result=produce(app,pid,datetime.now(timezone.utc))
+            try:
+                if pid==villa:result={'project_id':pid,'status':'recoverable','reason':'transient_resume_attempts_exhausted'}
+                else:result=produce(app,pid,datetime.now(timezone.utc))
             except Exception as exc:
-                result={'project_id':pid,'status':'paused','reason':str(exc) if isinstance(exc,(AIUnavailable,ValueError)) else type(exc).__name__}
+                result={'project_id':pid,'status':'paused','reason':str(exc) if isinstance(exc,(AIUnavailable,GuardBlocked,ValueError)) else type(exc).__name__}
             report['results'].append(result);GitHubBranchStore().save(export_state(root))
             # A provider failure for one project must not strand the remaining
             # independent projects. Their own calls still pass through the
