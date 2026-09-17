@@ -4,9 +4,11 @@ REGISTRY_VERSION='2026-09-17-v2'
 
 SOURCES=[
     {'id':'sasaki','name':'Sasaki','kind':'studio','entry_url':'https://www.sasaki.com/projects/',
-     'status':'active','projects_discovered':6,'samples':3,'average_effective_images':9.67,'nine_image_rate':0.667},
+     'status':'validated_paused','projects_discovered':6,'samples':3,'average_effective_images':9.67,'nine_image_rate':0.667,
+     'reason':'controlled_round_two_uses_new_sources_only'},
     {'id':'gensler','name':'Gensler','kind':'studio','entry_url':'https://www.gensler.com/projects',
-     'status':'active','projects_discovered':12,'samples':3,'average_effective_images':9.67,'nine_image_rate':0.667},
+     'status':'validated_paused','projects_discovered':12,'samples':3,'average_effective_images':9.67,'nine_image_rate':0.667,
+     'reason':'controlled_round_two_uses_new_sources_only'},
     {'id':'shl','name':'Schmidt Hammer Lassen','kind':'studio','entry_url':'https://www.shl.dk/work/',
      'status':'active','projects_discovered':3,'samples':1,'average_effective_images':10.0,'nine_image_rate':1.0},
     {'id':'bates-masi','name':'Bates Masi + Architects','kind':'studio','entry_url':'https://batesmasi.com/projects/',

@@ -92,7 +92,6 @@ class PublicAssetTests(unittest.TestCase):
     def test_registry_activates_only_measured_high_density_sources(self):
         self.assertGreaterEqual(len(SOURCES),10)
         self.assertEqual(active_source_urls(),[
-            'https://www.sasaki.com/projects/','https://www.gensler.com/projects',
             'https://www.shl.dk/work/','https://batesmasi.com/projects/',
             'https://studiosaxe.com/projects/','https://www.lakeflato.com/projects',
             'https://www.som.com/projects/'
@@ -105,6 +104,7 @@ class PublicAssetTests(unittest.TestCase):
         self.assertGreaterEqual(len(studios),27)
         active={s['id'] for s in studios if s['status']=='active'}
         self.assertTrue(new_ids <= active)
+        self.assertTrue({'sasaki','gensler'}.isdisjoint(active))
         for source in (s for s in studios if s['id'] in new_ids):
             self.assertGreaterEqual(source['samples'],1)
             self.assertGreaterEqual(source['nine_image_rate'],0.5)
