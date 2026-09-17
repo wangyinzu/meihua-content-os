@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {authenticate,change,validateControl} from './cloud_api/shared.js';
+import {imageType} from './functions/api/asset.js';
 const env={CF_ACCESS_TEAM_DOMAIN:'unit.cloudflareaccess.com',CF_ACCESS_AUD:'test-aud',GITHUB_CONTROL_TOKEN:'test-only',CONTROL_ALLOWED_EMAIL:'owner@example.test'};
 const key=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const jwk=await crypto.subtle.exportKey('jwk',key.publicKey);jwk.kid='unit';
@@ -22,4 +23,9 @@ assert.equal(imported.value.receipts[0].source_host,'studio.example');
 assert.equal('project_url' in imported.value.receipts[0],false);count++;
 assert.equal(imported.value.pending_import.project_url,'https://studio.example/projects/one');count++;
 assert.throws(()=>change(c,{action:'import_url',confirmed:true,request_id:'unit-import-00000002',project_url:'http://studio.example/project'},actor),/invalid_project_url/);count++;
+assert.equal(imageType(Uint8Array.from([0xff,0xd8,0xff])),'image/jpeg');count++;
+assert.equal(imageType(Uint8Array.from([0x89,0x50,0x4e,0x47])),'image/png');count++;
+assert.equal(imageType(Uint8Array.from([0x52,0x49,0x46,0x46,0,0,0,0,0x57,0x45,0x42,0x50])),'image/webp');count++;
+assert.equal(imageType(Uint8Array.from([0,0,0,0,0x66,0x74,0x79,0x70,0x61,0x76,0x69,0x66])),'image/avif');count++;
+assert.equal(imageType(Uint8Array.from([1,2,3,4])),null);count++;
 console.log(count+' cloud API security assertions passed');
