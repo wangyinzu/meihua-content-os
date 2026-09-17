@@ -68,6 +68,12 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(result['qualified_projects'],1)
         row=next(a for a in self.app.rows('assets') if a['project_id']==project['id']);self.assertEqual(row['data']['durable_store'],STORE)
         path=self.app.root/row['data']['path'];path.unlink();self.assertEqual(restore_missing(self.app,store),1);self.assertTrue(path.exists())
+    def test_cloud_projection_includes_only_strict_public_inventory(self):
+        from cloud_cockpit_snapshot import public_inventory
+        assets=[{'id':f'a{i}','project_id':'qualified','data':dump({'durable_store':'private_github_release_v1','pixels':[2000,1400]})} for i in range(9)]
+        assets+= [{'id':f'b{i}','project_id':'short','data':dump({'durable_store':'private_github_release_v1'})} for i in range(8)]
+        raw={'state':{'public_mock':{'tables':[{'name':'projects','rows':[{'id':'qualified','data':dump({'name':'Qualified','source':'https://example.com/q'})},{'id':'short','data':dump({'name':'Short'})}]},{'name':'assets','rows':assets},{'name':'facts','rows':[]}]}}}
+        result=public_inventory(raw);self.assertEqual([p['id'] for p in result],['qualified']);self.assertEqual(len(result[0]['assets']),9)
     def test_checkpoint_rejects_tampered_file(self):
         path=Path(self.tmp.name)/'bad.zip'
         with zipfile.ZipFile(path,'w') as z:

@@ -7,12 +7,34 @@ def gh(path,*args):
  p=subprocess.run(['gh','api',f'repos/{REPO}/{path}',*args],capture_output=True,text=True,timeout=30)
  if p.returncode:raise RuntimeError('snapshot_github_read_failed')
  return json.loads(p.stdout)
+
+def public_inventory(raw):
+ tables={t['name']:t['rows'] for t in raw['state'].get('public_mock',{}).get('tables',[])}
+ facts={}
+ for row in tables.get('facts',[]):facts.setdefault(row['project_id'],[]).append(json.loads(row['data']))
+ assets={}
+ for row in tables.get('assets',[]):
+  data=json.loads(row['data'])
+  if data.get('durable_store')!='private_github_release_v1':continue
+  assets.setdefault(row['project_id'],[]).append({'id':row['id'],'project_id':row['project_id'],'pixels':data.get('pixels'),'excluded':None,'visual':None,'available':False})
+ projects=[]
+ for row in tables.get('projects',[]):
+  durable=assets.get(row['id'],[])
+  if len(durable)<9:continue
+  data=json.loads(row['data']);source=data.get('source')
+  projects.append({'id':row['id'],'name':data.get('name') or data.get('title') or row['id'],'topic':'公开素材项目','medium':data.get('medium'),'source':source,'assets':durable,
+                   'facts':[{k:f[k] for k in ('value','verified','source') if k in f} for f in facts.get(row['id'],[])]})
+ return projects
+
 def build():
  raw=gh('contents/business-state.json?ref=content-os-data','-H','Accept: application/vnd.github.raw+json')
  with tempfile.TemporaryDirectory() as td:
   root=Path(td);(root/'research').mkdir();(root/'research/control-center-business-state.json').write_text(json.dumps(raw),encoding='utf-8')
   state,_=projection(root)
  state.pop('binding',None);state.pop('runner',None)
+ inventory=public_inventory(raw);known={p['id'] for p in state['projects']}
+ state['projects'].extend(p for p in inventory if p['id'] not in known)
+ state['inventory']={'qualified_projects':len(inventory),'level':'Healthy' if len(inventory)>=30 else ('Low' if len(inventory)>=15 else 'Critical')}
  state['origin']['kind']='cloud_live';state['origin']['label']='云端持久化记录';state['origin']['writable']=False
  # Drop private execution payloads; keep presentation fields only.
  allowed='id at model task task_type state error_code input_tokens output_tokens reasoning_tokens reasoning_effort latency_ms reserved_cost actual_cost fallback attempt'.split()
