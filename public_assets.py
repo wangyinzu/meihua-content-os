@@ -439,6 +439,14 @@ def collect(app,client=None,force=False):
     processed=set(checkpoint.get('processed',[]))
     _requeue_missing_active_media(app,processed,{urlsplit(s).netloc for s in active_source_urls()})
     pending={host:list(dict.fromkeys(urls)) for host,urls in checkpoint.get('pending',{}).items()}
+    sources=list(config['sources'])
+    # Continue from the source that could not run in the prior batch. This is
+    # durable and prevents a media-heavy source at the front of the registry
+    # from starving later sources under the shared 60 MB batch guard.
+    cursor=checkpoint.get('source_cursor')
+    if cursor:
+        start=next((i for i,source in enumerate(sources) if urlsplit(source).netloc==cursor),0)
+        sources=sources[start:]+sources[:start]
     client=client or PublicClient(min(60,config['daily_download_mb'])*1024**2)
     results=[];imported=0;discovered=0;source_stats={}
     inventory=sum(bool(p['data'].get('public_collection')) for p in app.rows('projects'))
@@ -446,7 +454,7 @@ def collect(app,client=None,force=False):
     # Discover every configured source before downloading. This prevents a
     # media-rich first source from exhausting the shared request budget and
     # starving all later indexes.
-    for source in config['sources']:
+    for source in sources:
         stat=source_stats.setdefault(urlsplit(source).netloc,{'discovered':0,'attempted':0,'qualified':0,'skipped':0})
         try:
             found=source_adapter(source).discover(client,source,max(12,config['pages_per_source']*3))
@@ -460,15 +468,16 @@ def collect(app,client=None,force=False):
     # later batches continue without rediscovery or duplicate downloads.
     terminal={'restricted_source','duplicate_project','insufficient_project_complete_known_views',
               'rejected_page_image_count','no_new_hd_images','imported'}
-    exhausted=False
+    exhausted=False;last_attempted_host=None
     for round_index in range(2):
-        for source in config['sources']:
+        for source in sources:
             host=urlsplit(source).netloc;stat=source_stats[host];queue=pending.setdefault(host,[])
             while queue and queue[0] in processed:queue.pop(0)
             if not queue:continue
             if imported>=min(4,config['projects_per_run']):break
             url=queue[0]
             try:
+                last_attempted_host=host
                 stat['attempted']+=1
                 result=ingest(app,client,url,config);results.append(result)
                 if result.get('status') in terminal:
@@ -490,11 +499,16 @@ def collect(app,client=None,force=False):
                 # Budget exhaustion is batch-level and recoverable. Keep this
                 # candidate at the head of its queue for the next cloud run.
                 if 'budget_exhausted' in reason:
+                    checkpoint['source_cursor']=host
                     exhausted=True;break
                 # Access/format failures are terminal for this exact URL; later
                 # project links from the same source remain eligible.
                 processed.add(url);queue.pop(0)
         if exhausted or imported>=min(4,config['projects_per_run']):break
+    if not exhausted:
+        if last_attempted_host:
+            ordered=[urlsplit(source).netloc for source in sources]
+            checkpoint['source_cursor']=ordered[(ordered.index(last_attempted_host)+1)%len(ordered)]
     checkpoint['processed']=sorted(processed)
     checkpoint['pending']={host:urls for host,urls in pending.items() if urls}
     checkpoint['batches']=int(checkpoint.get('batches',0))+1

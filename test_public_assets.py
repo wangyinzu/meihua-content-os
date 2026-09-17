@@ -92,9 +92,9 @@ class PublicAssetTests(unittest.TestCase):
     def test_registry_activates_only_measured_high_density_sources(self):
         self.assertGreaterEqual(len(SOURCES),10)
         self.assertEqual(active_source_urls(),[
-            'https://www.shl.dk/work/','https://batesmasi.com/projects/',
             'https://studiosaxe.com/projects/','https://www.lakeflato.com/projects',
-            'https://www.som.com/projects/'
+            'https://www.som.com/projects/','https://www.shl.dk/work/',
+            'https://batesmasi.com/projects/'
         ])
 
     def test_round_two_registry_has_measured_candidates_and_five_new_active_studios(self):
@@ -156,6 +156,24 @@ class PublicAssetTests(unittest.TestCase):
         checkpoint=json.loads((self.app.root/'public_collection_checkpoint.json').read_text())
         self.assertEqual(len(checkpoint['processed']),4)
         self.assertFalse(checkpoint['pending'])
+    def test_collection_resumes_from_budget_exhausted_source(self):
+        self.app.config['public_collection']={'enabled':True,'sources':['https://one.example/projects','https://two.example/projects'],
+            'pages_per_source':1,'projects_per_run':1,'images_per_project':16}
+        (self.app.root/'public_collection_checkpoint.json').write_text(json.dumps({
+            'processed':[],'pending':{'one.example':['https://one.example/projects/a'],
+            'two.example':['https://two.example/projects/b']},'batches':1,'source_cursor':'two.example'}))
+        calls=[]
+        class Client:
+            bytes=0
+            def get(_,url,limit=0):
+                calls.append(url)
+                if url.endswith('/projects'):return url,'text/html',b''
+                raise ValueError('download_budget_exhausted')
+        collect(self.app,Client())
+        attempted=[url for url in calls if '/projects/' in url]
+        self.assertEqual(attempted[0],'https://two.example/projects/b')
+        checkpoint=json.loads((self.app.root/'public_collection_checkpoint.json').read_text())
+        self.assertEqual(checkpoint['source_cursor'],'two.example')
     def test_repeated_cdn_policy_failure_is_circuit_broken(self):
         calls=[]
         class Client:

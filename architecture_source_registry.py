@@ -10,15 +10,15 @@ SOURCES=[
      'status':'validated_paused','projects_discovered':12,'samples':3,'average_effective_images':9.67,'nine_image_rate':0.667,
      'reason':'controlled_round_two_uses_new_sources_only'},
     {'id':'shl','name':'Schmidt Hammer Lassen','kind':'studio','entry_url':'https://www.shl.dk/work/',
-     'status':'active','projects_discovered':3,'samples':1,'average_effective_images':10.0,'nine_image_rate':1.0},
+     'status':'active','production_priority':4,'projects_discovered':3,'samples':1,'average_effective_images':10.0,'nine_image_rate':1.0},
     {'id':'bates-masi','name':'Bates Masi + Architects','kind':'studio','entry_url':'https://batesmasi.com/projects/',
-     'status':'active','projects_discovered':3,'samples':1,'average_effective_images':10.0,'nine_image_rate':1.0},
+     'status':'active','production_priority':5,'projects_discovered':3,'samples':1,'average_effective_images':10.0,'nine_image_rate':1.0},
     {'id':'studio-saxe','name':'Studio Saxe','kind':'studio','entry_url':'https://studiosaxe.com/projects/',
-     'status':'active','projects_discovered':3,'samples':1,'average_effective_images':12.0,'nine_image_rate':1.0},
+     'status':'active','production_priority':1,'projects_discovered':3,'samples':1,'average_effective_images':12.0,'nine_image_rate':1.0},
     {'id':'lake-flato','name':'Lake Flato','kind':'studio','entry_url':'https://www.lakeflato.com/projects',
-     'status':'active','projects_discovered':3,'samples':2,'average_effective_images':9.0,'nine_image_rate':0.5},
+     'status':'active','production_priority':2,'projects_discovered':3,'samples':2,'average_effective_images':9.0,'nine_image_rate':0.5},
     {'id':'som','name':'Skidmore, Owings & Merrill','kind':'studio','entry_url':'https://www.som.com/projects/',
-     'status':'active','projects_discovered':3,'samples':2,'average_effective_images':8.5,'nine_image_rate':0.5},
+     'status':'active','production_priority':3,'projects_discovered':3,'samples':2,'average_effective_images':8.5,'nine_image_rate':0.5},
     {'id':'mvrdv','name':'MVRDV','kind':'studio','entry_url':'https://www.mvrdv.com/projects',
      'status':'observe','projects_discovered':12,'samples':1,'average_effective_images':2.0,'nine_image_rate':0.0},
     {'id':'snohetta','name':'Snøhetta','kind':'studio','entry_url':'https://www.snohetta.com/projects',
@@ -80,4 +80,5 @@ SOURCES=[
 ]
 
 def active_source_urls():
-    return [source['entry_url'] for source in SOURCES if source['status']=='active']
+    active=(source for source in SOURCES if source['status']=='active')
+    return [source['entry_url'] for source in sorted(active,key=lambda source:source.get('production_priority',999))]
