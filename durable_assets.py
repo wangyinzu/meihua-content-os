@@ -71,11 +71,15 @@ def sync_qualified(app,store=None,project_ids=None):
 
 def restore_missing(app,store=None,asset_ids=None):
     if asset_ids is not None and not asset_ids:return 0
-    store=store or GitHubReleaseStore();restored=0
+    pending=[]
     for row in app.rows('assets'):
         if asset_ids is not None and row['id'] not in asset_ids:continue
         data=row['data'];path=app.root/data.get('path','')
         if path.is_file() or data.get('durable_store')!=STORE:continue
+        pending.append((data,path))
+    if not pending:return 0
+    store=store or GitHubReleaseStore();restored=0
+    for data,path in pending:
         store.get(data['durable_asset_name'],path)
         if hashlib.sha256(path.read_bytes()).hexdigest()!=data.get('sha256'):
             path.unlink(missing_ok=True);raise RuntimeError('durable_asset_checksum_mismatch')
