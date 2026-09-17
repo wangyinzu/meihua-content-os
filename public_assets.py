@@ -39,6 +39,28 @@ def inventory_status(app):
 
 def checkpoint_path(app): return app.root/'public_collection_checkpoint.json'
 
+def _discard_incomplete_project(app,project_id):
+    """Remove bytes and rows for a newly sampled project that failed the 9-image gate."""
+    assets=[a for a in app.rows('assets') if a['project_id']==project_id]
+    for asset in assets:
+        path=(app.root/asset['data'].get('path','')).resolve()
+        if path.is_relative_to((app.root/'media').resolve()) and path.is_file():path.unlink()
+    with app.db:
+        app.db.execute('DELETE FROM assets WHERE project_id=?',(project_id,))
+        app.db.execute('DELETE FROM facts WHERE project_id=?',(project_id,))
+        app.db.execute('DELETE FROM projects WHERE id=?',(project_id,))
+        app.event('public_candidate_discarded',{'project_id':project_id,'reason':'nine_image_gate_failed'})
+
+def _requeue_missing_active_media(app,processed,active_hosts):
+    """A durable DB may outlive a failed media-cache upload; retry only those missing bytes."""
+    for project in list(app.rows('projects')):
+        data=project['data'];source=canonical(data.get('source',''))
+        if not data.get('public_collection') or urlsplit(source).netloc not in active_hosts:continue
+        assets=[a for a in app.rows('assets') if a['project_id']==project['id']]
+        if assets and all((app.root/a['data'].get('path','')).is_file() for a in assets):continue
+        _discard_incomplete_project(app,project['id'])
+        processed.discard(source)
+
 RESTRICTIONS = re.compile(r'禁止转载|不得转载|禁止商业使用|不得用于商业|付费授权|未经.{0,12}许可.{0,12}(?:不得|禁止)|'
     r'no\s+(?:reproduction|republication|commercial use)|(?:reproduction|commercial use|republication).{0,60}(?:prohibited|not permitted)|'
     r'not\s+(?:be\s+)?(?:reproduced|republished).{0,70}(?:permission|consent)|paid\s+licen[cs]e|licen[cs](?:e|ing)\s+fee', re.I)
@@ -409,6 +431,7 @@ def collect(app,client=None,force=False):
     if not config['enabled']:return {'status':'disabled'}
     checkpoint=json.loads(checkpoint_path(app).read_text(encoding='utf-8')) if checkpoint_path(app).exists() else {'processed':[],'pending':{},'batches':0}
     processed=set(checkpoint.get('processed',[]))
+    _requeue_missing_active_media(app,processed,{urlsplit(s).netloc for s in active_source_urls()})
     pending={host:list(dict.fromkeys(urls)) for host,urls in checkpoint.get('pending',{}).items()}
     client=client or PublicClient(min(60,config['daily_download_mb'])*1024**2)
     results=[];imported=0;discovered=0;source_stats={}
@@ -451,6 +474,9 @@ def collect(app,client=None,force=False):
                     result['candidate_state']='pending_semantic_review' if check['effective_count']>=9 else 'rejected_insufficient_images'
                     stat['qualified']+=int(check['effective_count']>=9)
                     imported+=int(check['effective_count']>=9)
+                    if check['effective_count']<9 and result.get('status')=='imported':
+                        _discard_incomplete_project(app,result['project_id'])
+                        result['discarded_after_gate']=True
             except Exception as e:
                 reason=str(e)[:160] or type(e).__name__
                 stat['skipped']+=1;results.append({'source':url,'status':'skipped','reason':reason})

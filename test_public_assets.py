@@ -108,6 +108,19 @@ class PublicAssetTests(unittest.TestCase):
         for source in (s for s in studios if s['id'] in new_ids):
             self.assertGreaterEqual(source['samples'],1)
             self.assertGreaterEqual(source['nine_image_rate'],0.5)
+
+    def test_incomplete_import_is_removed_after_nine_image_gate(self):
+        from public_assets import _discard_incomplete_project
+        project_id='incomplete-public-project'
+        path=self.app.root/'media'/'incomplete.jpg';path.write_bytes(b'not-retained')
+        with self.app.db:
+            self.app.db.execute('INSERT INTO projects VALUES(?,?)',(project_id,json.dumps({'source':'https://www.shl.dk/work/sample','public_collection':True})))
+            self.app.db.execute('INSERT INTO assets VALUES(?,?,?)',('incomplete-asset',project_id,json.dumps({'path':'media/incomplete.jpg'})))
+            self.app.db.execute('INSERT INTO facts VALUES(?,?,?)',('incomplete-fact',project_id,'{}'))
+        _discard_incomplete_project(self.app,project_id)
+        self.assertFalse(path.exists())
+        self.assertFalse(any(p['id']==project_id for p in self.app.rows('projects')))
+        self.assertFalse(any(a['project_id']==project_id for a in self.app.rows('assets')))
         self.assertTrue(all(s['nine_image_rate']>0 for s in SOURCES if s['status']=='active'))
     def test_sasaki_adapter_excludes_language_duplicates(self):
         class Client:
