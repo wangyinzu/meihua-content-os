@@ -33,6 +33,11 @@ class GuardTests(AITests):
         a=self.adapter();a.call('screen','fast',{},self.now,'JSON')
         with patch.dict('os.environ',{'MAX_AI_CALLS_PER_HOUR':'1'}):
             with self.assertRaisesRegex(GuardBlocked,'rate_limit_hour'):a.call('screen','fast',{'version':2},self.now,'JSON')
+    def test_explicit_six_project_budget_seventy_five_authorization(self):
+        (self.root/'ai_config.json').write_text(json.dumps({'daily_cost':75,'weekly_cost':75,'dry_run_total_cost':75,'maximum_attempts':1,
+          'primary_only':True,'supplier_enforced_total_usd':5,'unknown_price_policy':'user_authorized_token_frequency_supplier_cap'}))
+        with patch.dict('os.environ',{'SIX_PROJECT_PERIOD_BUDGET_75':'1'}):
+            self.adapter().call('screen','fast',{},self.now,'JSON')
     def test_reasoning_usage_latency(self):
         def reply(*a):
             r=response({'ok':True});r['usage']['output_tokens_details']={'reasoning_tokens':12};return r
