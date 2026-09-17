@@ -17,4 +17,8 @@ assert.throws(()=>change(c,{...body,action:'publish'},actor),/invalid_control/);
 assert.throws(()=>change(c,{...body,confirmed:false},actor),/invalid_control/);count++;
 assert.throws(()=>validateControl({...c,publishing_disabled:false}),/control_invalid/);count++;
 assert.throws(()=>change(n.value,{...body,request_id:'unit-request-0000002'},actor),/rate_limited/);count++;
+const imported=change({...c,changed_at:null},{action:'import_url',confirmed:true,request_id:'unit-import-00000001',project_url:'https://studio.example/projects/one'},actor);
+assert.equal(imported.value.receipts[0].source_host,'studio.example');
+assert.equal('project_url' in imported.value.receipts[0],false);count++;
+assert.throws(()=>change(c,{action:'import_url',confirmed:true,request_id:'unit-import-00000002',project_url:'http://studio.example/project'},actor),/invalid_project_url/);count++;
 console.log(count+' cloud API security assertions passed');
