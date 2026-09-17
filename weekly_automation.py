@@ -94,7 +94,7 @@ def run(root,now=None,producer=produce,persist=True):
         results=[]
         for slot in app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall():
             if slot['status'] in TERMINAL:continue
-            try:r=producer(app,slot['project_id'],now,auto_approve=False)
+            try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=True)
             except Exception as exc:r={'project_id':slot['project_id'],'status':'recoverable','reason':type(exc).__name__}
             status=r.get('status','recoverable')
             if status not in TERMINAL:status='recoverable'

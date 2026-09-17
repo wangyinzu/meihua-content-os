@@ -12,8 +12,8 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.now=datetime(2026,9,20,1,0,tzinfo=timezone.utc)
         self.ids=[f'mock-{i:02}' for i in range(1,15)]
     def tearDown(self):self.app.close();self.tmp.cleanup()
-    def producer(self,app,pid,now,auto_approve):
-        self.assertFalse(auto_approve);return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
+    def producer(self,app,pid,now,auto_approve,automated):
+        self.assertFalse(auto_approve);self.assertTrue(automated);return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
     def test_fourteen_slots_are_seven_primary_backup_days(self):
         plan=create_plan(self.app,self.ids,self.now)
         rows=self.app.db.execute('SELECT day,role FROM weekly_slots WHERE plan_id=?',(plan,)).fetchall()

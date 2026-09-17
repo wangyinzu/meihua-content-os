@@ -77,7 +77,7 @@ def production_candidate(app,pid):
             'templates':{pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')},
             'review':{pl:app.review(cid,pl,False)['status'] for pl in ('douyin','xiaohongshu')}}
 
-def produce(app,pid,now,auto_approve=True):
+def produce(app,pid,now,auto_approve=True,automated=False):
     cid=app.generate(pid)
     if cid and all(decision_valid(app,cid,p) for p in ('douyin','xiaohongshu')):
         review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
@@ -88,7 +88,7 @@ def produce(app,pid,now,auto_approve=True):
     data=context(app)
     try: candidate=production_candidate(app,pid)
     except AIUnavailable: raise
-    app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':cid,'force_regenerate':False}
+    app.ai_call_options={'manual_override':not automated,'trigger_source':'weekly_scheduler' if automated else 'manual','content_id':cid,'force_regenerate':False}
     adapter=ResponsesAdapter(app);calls=[];observations=[]
     for batch in batches(candidate['assets']):
         c={'project_id':pid,'facts':candidate['facts'],'assets':batch,'scope':'private draft; visible interpretation only; no company participation'}
