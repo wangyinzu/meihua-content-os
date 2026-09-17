@@ -32,10 +32,29 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
-      - name: Import one operator-provided public project URL
+      - name: Load manual URL import request
+        if: github.event_name == 'workflow_dispatch'
         env:
-          PROJECT_URL: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.project_url || inputs.project_url }}
-          REQUEST_ID: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || inputs.request_id }}
+          INPUT_PROJECT_URL: ${{ inputs.project_url }}
+          INPUT_REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          echo "PROJECT_URL=$INPUT_PROJECT_URL" >> "$GITHUB_ENV"
+          echo "REQUEST_ID=$INPUT_REQUEST_ID" >> "$GITHUB_ENV"
+      - name: Load authenticated Control Center request
+        if: github.event_name == 'repository_dispatch'
+        run: |
+          git fetch origin control-center-pages
+          python - <<'PY'
+          import json, os, subprocess
+          value=json.loads(subprocess.check_output(['git','show','origin/control-center-pages:control-plane.json']))
+          request=value.get('pending_import') or {}
+          url=request.get('project_url',''); request_id=request.get('request_id','')
+          if not url.startswith('https://') or not request_id:
+              raise SystemExit('invalid_private_import_request')
+          with open(os.environ['GITHUB_ENV'],'a',encoding='utf-8') as target:
+              target.write(f'PROJECT_URL={url}\nREQUEST_ID={request_id}\n')
+          PY
+      - name: Import one operator-provided public project URL
         run: python cloud_url_import.py --root runtime --url "$PROJECT_URL" --request-id "$REQUEST_ID"
       - name: Pack disposable recovery cache
         run: python cloud_checkpoint.py pack runtime state.zip
