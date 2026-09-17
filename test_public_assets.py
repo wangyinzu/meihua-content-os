@@ -133,6 +133,14 @@ class PublicAssetTests(unittest.TestCase):
         self.assertTrue(any(p['id']==project_id for p in self.app.rows('projects')))
         self.assertFalse(any(a['project_id']==project_id for a in self.app.rows('assets')))
         self.assertTrue(all(s['nine_image_rate']>0 for s in SOURCES if s['status']=='active'))
+    def test_long_term_asset_does_not_depend_on_short_cache(self):
+        from public_assets import _requeue_missing_active_media
+        project_id='durable-public-project';source='https://www.som.com/projects/durable'
+        with self.app.db:
+            self.app.db.execute('INSERT INTO projects VALUES(?,?)',(project_id,json.dumps({'source':source,'public_collection':True})))
+            self.app.db.execute('INSERT INTO assets VALUES(?,?,?)',('durable-asset',project_id,json.dumps({'path':'media/not-cached.jpg','durable_store':'private_github_release_v1'})))
+        processed={source};_requeue_missing_active_media(self.app,processed,{'www.som.com'})
+        self.assertIn(source,processed);self.assertTrue(any(a['project_id']==project_id for a in self.app.rows('assets')))
     def test_sasaki_adapter_excludes_language_duplicates(self):
         class Client:
             def get(self,url,limit=0):

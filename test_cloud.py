@@ -50,6 +50,24 @@ class CloudTests(unittest.TestCase):
         self.assertFalse((restored/'ai_test/backups').exists())
         self.assertFalse((restored/'ai_test/packages').exists())
         with self.assertRaises(ValueError):unpack(target,restored)
+    def test_checkpoint_excludes_long_term_asset_bytes(self):
+        asset=self.app.rows('assets')[0];data=asset['data'];data['durable_store']='private_github_release_v1';data['durable_asset_name']=data['sha256']+Path(data['path']).suffix
+        with self.app.db:self.app.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(data),asset['id']))
+        target=Path(self.tmp.name)/'durable.zip';pack(self.root,target)
+        with zipfile.ZipFile(target) as z:self.assertNotIn(data['path'],z.namelist())
+
+    def test_qualified_assets_are_marked_and_restored_from_durable_store(self):
+        from durable_assets import sync_qualified,restore_missing,STORE
+        project=next(p for p in self.app.rows('projects') if p['id']=='mock-01');project['data']['public_collection']=True
+        with self.app.db:self.app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),project['id']))
+        class Store:
+            def __init__(self):self.data={};self.i=0
+            def put(self,path,name):self.data[name]=Path(path).read_bytes();self.i+=1;return {'name':name,'asset_id':self.i,'size':len(self.data[name])}
+            def get(self,name,target):Path(target).parent.mkdir(parents=True,exist_ok=True);Path(target).write_bytes(self.data[name])
+        store=Store();result=sync_qualified(self.app,store,{project['id']})
+        self.assertEqual(result['qualified_projects'],1)
+        row=self.app.rows('assets')[0];self.assertEqual(row['data']['durable_store'],STORE)
+        path=self.app.root/row['data']['path'];path.unlink();self.assertEqual(restore_missing(self.app,store),1);self.assertTrue(path.exists())
     def test_checkpoint_rejects_tampered_file(self):
         path=Path(self.tmp.name)/'bad.zip'
         with zipfile.ZipFile(path,'w') as z:

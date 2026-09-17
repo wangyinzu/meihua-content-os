@@ -1,0 +1,45 @@
+name: Import public architecture project URL
+on:
+  workflow_dispatch:
+    inputs:
+      project_url:
+        description: Public HTTPS architecture project page
+        required: true
+        type: string
+      request_id:
+        description: Auditable Control Center request id
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  import:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLOUD_CHECKPOINT_MAX_MB: '128'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Import one operator-provided public project URL
+        env:
+          PROJECT_URL: ${{ inputs.project_url }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: python cloud_url_import.py --root runtime --url "$PROJECT_URL" --request-id "$REQUEST_ID"
+      - name: Pack disposable recovery cache
+        run: python cloud_checkpoint.py pack runtime state.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: content-state
+          path: state.zip
+          retention-days: 3
+          if-no-files-found: error

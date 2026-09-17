@@ -62,7 +62,7 @@ def _requeue_missing_active_media(app,processed,active_hosts):
         data=project['data'];source=canonical(data.get('source',''))
         if not data.get('public_collection') or urlsplit(source).netloc not in active_hosts:continue
         assets=[a for a in app.rows('assets') if a['project_id']==project['id']]
-        if assets and all((app.root/a['data'].get('path','')).is_file() for a in assets):continue
+        if assets and all((app.root/a['data'].get('path','')).is_file() or a['data'].get('durable_store')=='private_github_release_v1' for a in assets):continue
         _discard_project_assets(app,project['id'])
         processed.discard(source)
 

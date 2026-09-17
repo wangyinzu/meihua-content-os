@@ -12,7 +12,16 @@ from pathlib import Path
 
 def pack(root,target):
     root=Path(root).resolve();target=Path(target)
-    files=[p for p in root.rglob('*') if p.is_file() and not set(p.relative_to(root).parts)&{'backups','packages','__pycache__','secrets'} and not p.name.startswith('.env') and p.suffix not in ('.key','.pem')]
+    durable=set()
+    for dbpath in root.rglob('content.sqlite'):
+        db=sqlite3.connect(dbpath);db.row_factory=sqlite3.Row
+        try:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assets'").fetchone():
+                for row in db.execute('SELECT data FROM assets'):
+                    data=json.loads(row['data'])
+                    if data.get('durable_store')=='private_github_release_v1':durable.add((dbpath.parent/data['path']).resolve())
+        finally:db.close()
+    files=[p for p in root.rglob('*') if p.is_file() and p.resolve() not in durable and not set(p.relative_to(root).parts)&{'backups','packages','__pycache__','secrets'} and not p.name.startswith('.env') and p.suffix not in ('.key','.pem')]
     for path in files:
         if path.suffix=='.sqlite':
             db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)

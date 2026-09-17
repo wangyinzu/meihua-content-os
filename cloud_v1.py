@@ -39,6 +39,8 @@ def restore(root,seed):
 
 def hydrate(app, asset_ids=None):
     """Re-download only missing public bytes with original hash. Otherwise block."""
+    from durable_assets import restore_missing
+    restore_missing(app,asset_ids=asset_ids)
     client=PublicClient()
     for a in app.rows('assets'):
         if asset_ids is not None and a['id'] not in asset_ids:continue

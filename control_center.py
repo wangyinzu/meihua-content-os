@@ -95,7 +95,7 @@ def projection(root,source='cloud'):
     visual_count=sum(bool(a['visual']) for a in assets)
     stages=[('Discover','项目发现','completed' if projects else 'empty'),('Analyze','视觉理解','completed' if visual_count>=9 else 'pending'),('Rank','候选比较','evidence' if selected else 'pending'),('Select','选图与排序','completed' if previews else 'pending'),('Compose','双平台组稿','blocked' if latest_error and not previews else ('completed' if previews else 'pending')),('Review','独立审核','completed' if last_report.get('decision',{}).get('independent_review',{}).get('approved') else 'pending'),('Publish','真实发布','locked'),('Learn','效果学习','empty' if not t.get('content_memory') else 'evidence')]
     journal=[]
-    allowed={'nine_image_real_ai_result','nine_image_inventory_and_review','bounded_transient_resume','preliminary_visual_exclusion','bounded_visual_working_set','pause_changed','templates_composed','backup_verified','control_center_action'}
+    allowed={'nine_image_real_ai_result','nine_image_inventory_and_review','bounded_transient_resume','preliminary_visual_exclusion','bounded_visual_working_set','pause_changed','templates_composed','backup_verified','control_center_action','url_project_imported','qualified_assets_persisted'}
     for e in reversed(events):
         if e['kind'] not in allowed:continue
         d=decode(e['data']);brief={k:d[k] for k in ('status','error','task','prior_attempts','reason','project_id','paused','basis','asset_ids','exclusions','action') if k in d}
