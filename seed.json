@@ -398,10 +398,10 @@
       "project_id": "villa-dr",
       "data": {
         "path": "media/villa-dr-01.jpg",
-        "sha256": "3343ffefda1aa22a6eb08f0e17649b7153e35fc9fe6bbe1fd3a060015b4cdea5",
+        "sha256": "180fa70d8af0d0703773beddf21d51b3bb8566cb55a1cb2cd83787cfde900f63",
         "pixels": [
-          1720,
-          961
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1398.jpg?t=1774363432",
         "description": "01 建筑与庭院全景｜封面",
@@ -411,7 +411,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "e9bd8c9a98993438"
       }
     },
     {
@@ -419,10 +420,10 @@
       "project_id": "villa-dr",
       "data": {
         "path": "media/villa-dr-02.jpg",
-        "sha256": "70b41e145c82164863843be21dc5c98534c17b9b05209472b56500501a43b5f5",
+        "sha256": "4d4211cc3f8e3a8b829ef0989cdbe00720b758f671aa4d59492ed5037a7dab29",
         "pixels": [
-          1720,
-          1147
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1400.jpg?t=1774364397",
         "description": "02 餐厨向外借景",
@@ -432,7 +433,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "6d65cbdedede87c2"
       }
     },
     {
@@ -440,10 +442,10 @@
       "project_id": "villa-dr",
       "data": {
         "path": "media/villa-dr-03.jpg",
-        "sha256": "3695e8c905a426ec48675dabbfc87e94ce258faf2601be9110df6bf894385c47",
+        "sha256": "643e590386b2ace2b427724f7365c672734cc4e803da2267b722a44ec563180c",
         "pixels": [
-          1720,
-          1147
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1397.jpg?t=1774363432",
         "description": "03 立面肌理与庭院台阶",
@@ -453,7 +455,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "0dcdd4eccecadd9c"
       }
     },
     {
@@ -461,10 +464,10 @@
       "project_id": "villa-dr",
       "data": {
         "path": "media/villa-dr-04.jpg",
-        "sha256": "35564c2601d423023d71b0e8f53e0c5b55ba0f92eeea457807361d5fba8ce47e",
+        "sha256": "3eb880279109ddd7e4afd2fce05d75a7e2b66216f0ad80f260aab2f24cadfeda",
         "pixels": [
-          1720,
-          1147
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1392.jpg?t=1774364376",
         "description": "04 窗边梳妆区",
@@ -474,7 +477,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "d8dad8d8899af28e"
       }
     },
     {
@@ -482,10 +486,10 @@
       "project_id": "villa-dr",
       "data": {
         "path": "media/villa-dr-05.jpg",
-        "sha256": "dfa03340ff09ecf7067f5b9e772fc2851eb19558e6b655c4e55c24b5d69c3fd8",
+        "sha256": "c478d2553df2c294bc6b466a51f973fd39e76d344c8ffa7b139b7355a352df3e",
         "pixels": [
-          1720,
-          1147
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1399.jpg?t=1774364376",
         "description": "05 衣帽间与木饰面",
@@ -495,7 +499,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "f6b6a7a5b68cccce"
       }
     },
     {
@@ -503,10 +508,10 @@
       "project_id": "villa-dr",
       "data": {
         "path": "media/villa-dr-06.jpg",
-        "sha256": "9000b5fb31cac61712bb9cf328affe72e492feffbea740bbfd48505460d816f9",
+        "sha256": "79dde517a52a4ca6e212c2a341da9434d55cdf6341aa010424166d5673cedc10",
         "pixels": [
-          1720,
-          1147
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1393.jpg?t=1774364372",
         "description": "06 洗漱空间与自然光",
@@ -516,7 +521,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "f6f4ece7a6ccecc8"
       }
     },
     {
@@ -524,10 +530,10 @@
       "project_id": "villa-bb",
       "data": {
         "path": "media/villa-bb-01.jpg",
-        "sha256": "c976ffbfe5d4f190776004743969713d8244f0a59b73e78a1f8e4d24eb6d416b",
+        "sha256": "06b496edcd01268073fbded74561ec284c02eafb1111a4b26a291c7dbdf5e5a3",
         "pixels": [
-          1720,
-          967
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1054.jpg?t=1713445128",
         "description": "01 建筑与花园",
@@ -537,7 +543,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "9ad8ddb7969286e6"
       }
     },
     {
@@ -545,10 +552,10 @@
       "project_id": "villa-bb",
       "data": {
         "path": "media/villa-bb-02.jpg",
-        "sha256": "d837b20f5bf1fe9b93544ce3db196c2f7253f6bcd785dc658546a5afcd404dd0",
+        "sha256": "4ee9951fe4198f58ac228406af614eeac8dac2fa347b9e613d09dda6ef4fe417",
         "pixels": [
-          1720,
-          967
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1053.jpg?t=1713445128",
         "description": "02 建筑另一视角",
@@ -558,7 +565,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "b5f5c6d5d9c9cb87"
       }
     },
     {
@@ -566,10 +574,10 @@
       "project_id": "villa-bb",
       "data": {
         "path": "media/villa-bb-03.jpg",
-        "sha256": "41c920b3c1ab303c247f46b6d3de3476a41b494c72b65e7d11c3ec37732e6435",
+        "sha256": "092b1a1069bb18d5fb44351cf6f467cc684a01daa6dc8d6edeff978579f70628",
         "pixels": [
-          1720,
-          966
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1055.jpg?t=1713445605",
         "description": "03 室内视角",
@@ -579,7 +587,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "d3c6e6a7cfe6b698"
       }
     },
     {
@@ -587,10 +596,10 @@
       "project_id": "villa-bb",
       "data": {
         "path": "media/villa-bb-04.jpg",
-        "sha256": "49b0e843be54cf8d3fd65ee2910f3bff4d2be1e7f0c83d9914f5a6aab688b684",
+        "sha256": "a45ea55c3a08949db17a9c281bfbaa6baa3bc671e62f273acb7bb0dae6974831",
         "pixels": [
-          1720,
-          967
+          1600,
+          1000
         ],
         "source_url": "https://jumaarchitects.be/images/project_images/image_normal/1052.jpg?t=1713445128",
         "description": "04 夜景",
@@ -600,7 +609,8 @@
         "asset_type": "architectural_render",
         "used": false,
         "designer": "JUMA architects",
-        "visualizer": "Spectrum"
+        "visualizer": "Spectrum",
+        "dhash": "cece2363e4c5a3a3"
       }
     }
   ],

@@ -17,7 +17,18 @@ def dhash(path):
         bits=0
         for y in range(8):
             for x in range(8):bits=(bits<<1)|int(pixels[y*9+x]>pixels[y*9+x+1])
-        return f'{bits:016x}'
+    return f'{bits:016x}'
+
+
+def generated_fixture(path,label,seed_value):
+    """Create deterministic mock media when ignored local samples are absent."""
+    rng=random.Random(seed_value)
+    im=Image.new('RGB',(1600,1000),(242,237,225));draw=ImageDraw.Draw(im)
+    for _ in range(65):
+        x,y=rng.randrange(1500),rng.randrange(900)
+        draw.rectangle((x,y,min(1599,x+rng.randrange(60,400)),min(999,y+rng.randrange(60,300))),fill=tuple(rng.randrange(40,220) for _ in range(3)))
+    draw.rectangle((0,0,1599,26),fill=(255,255,255));draw.text((8,8),f'MOCK ONLY / GENERATED TEST {label}',fill=(0,0,0))
+    path.parent.mkdir(parents=True,exist_ok=True);im.save(path)
 
 
 def init_mock(target,base=ROOT,count=14):
@@ -37,7 +48,11 @@ def init_mock(target,base=ROOT,count=14):
         a['note']='模拟身份，不对应真实授权'
         a['scopes']=[]
     for a in seed['assets']:
-        shutil.copyfile(base/a['data']['path'],target/a['data']['path'])
+        source=base/a['data']['path'];destination=target/a['data']['path']
+        if source.is_file():shutil.copyfile(source,destination)
+        else:
+            generated_fixture(destination,a['id'],int(hashlib.sha256(a['id'].encode()).hexdigest()[:16],16))
+            a['data'].update({'sha256':hashlib.sha256(destination.read_bytes()).hexdigest(),'dhash':dhash(destination),'pixels':[1600,1000],'origin':'generated_test_fixture','rights_status':'simulation_only','asset_type':'mock_diagram'})
     for i in range(count):
         pid=f'mock-{i+1:02}'
         if any(p['id']==pid for p in seed['projects']):
@@ -48,13 +63,7 @@ def init_mock(target,base=ROOT,count=14):
         ids=[]
         for n in range(9):
             aid=f'{pid}-{n+1:02}';ids.append(aid)
-            rng=random.Random(i*100+n)
-            im=Image.new('RGB',(1600,1000),(242,237,225));draw=ImageDraw.Draw(im)
-            for _ in range(65):
-                x,y=rng.randrange(1500),rng.randrange(900)
-                draw.rectangle((x,y,min(1599,x+rng.randrange(60,400)),min(999,y+rng.randrange(60,300))),fill=tuple(rng.randrange(40,220) for _ in range(3)))
-            draw.rectangle((0,0,1599,26),fill=(255,255,255));draw.text((8,8),f'MOCK ONLY / GENERATED TEST {i+1:02}-{n+1}',fill=(0,0,0))
-            path=target/'media'/f'{aid}.png';im.save(path)
+            path=target/'media'/f'{aid}.png';generated_fixture(path,f'{i+1:02}-{n+1}',i*100+n)
             seed['assets'].append({'id':aid,'project_id':pid,'data':{'path':f'media/{aid}.png','sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'dhash':dhash(path),'pixels':[1600,1000],'source_url':f'mock://generated/{aid}','public_status':'public_source','origin':'generated_test_fixture','rights_status':'simulation_only','asset_type':'mock_diagram','order':n,'quality_score':50,'used':False}})
         family='空间序列' if i%2==0 else '色块构成'
         obs=[{'fact_id':pid+':o1','text':'测试图由矩形色块构成，用于验证图片顺序与文案匹配。'}, {'fact_id':pid+':o2','text':'画面标注 MOCK ONLY，不代表真实建筑项目或商业案例。'}]
