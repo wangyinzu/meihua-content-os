@@ -17,6 +17,7 @@ class BudgetResumeTests(UpstreamTests):
             check_budget(self.app,p,cfg)
             with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,dict(cfg,dry_run_total_cost=25.01))
     def test_six_project_budget_requires_exact_authorization(self):
+        ResponsesAdapter(self.app)
         p={'now':self.now,'estimated_cost':1.5}
         cfg=dict(self.config,dry_run_total_cost=63,daily_cost=42,weekly_cost=63)
         with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,cfg)
