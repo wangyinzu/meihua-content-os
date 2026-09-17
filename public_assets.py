@@ -39,14 +39,19 @@ def inventory_status(app):
 
 def checkpoint_path(app): return app.root/'public_collection_checkpoint.json'
 
-def _discard_incomplete_project(app,project_id):
-    """Remove bytes and rows for a newly sampled project that failed the 9-image gate."""
+def _discard_project_assets(app,project_id):
+    """Remove media bytes and asset rows while preserving referenced audit history."""
     assets=[a for a in app.rows('assets') if a['project_id']==project_id]
     for asset in assets:
         path=(app.root/asset['data'].get('path','')).resolve()
         if path.is_relative_to((app.root/'media').resolve()) and path.is_file():path.unlink()
     with app.db:
         app.db.execute('DELETE FROM assets WHERE project_id=?',(project_id,))
+
+def _discard_incomplete_project(app,project_id):
+    """Remove rows for a new candidate before downstream content can reference it."""
+    _discard_project_assets(app,project_id)
+    with app.db:
         app.db.execute('DELETE FROM facts WHERE project_id=?',(project_id,))
         app.db.execute('DELETE FROM projects WHERE id=?',(project_id,))
         app.event('public_candidate_discarded',{'project_id':project_id,'reason':'nine_image_gate_failed'})
@@ -58,7 +63,7 @@ def _requeue_missing_active_media(app,processed,active_hosts):
         if not data.get('public_collection') or urlsplit(source).netloc not in active_hosts:continue
         assets=[a for a in app.rows('assets') if a['project_id']==project['id']]
         if assets and all((app.root/a['data'].get('path','')).is_file() for a in assets):continue
-        _discard_incomplete_project(app,project['id'])
+        _discard_project_assets(app,project['id'])
         processed.discard(source)
 
 RESTRICTIONS = re.compile(r'禁止转载|不得转载|禁止商业使用|不得用于商业|付费授权|未经.{0,12}许可.{0,12}(?:不得|禁止)|'
@@ -419,7 +424,8 @@ def ingest(app,client,url,config):
                 'source':source,'evidence_type':'page_title_only','observed_at':utcnow()})))
         for a in assets:app.db.execute('INSERT OR IGNORE INTO assets VALUES(?,?,?)',(a['id'],pid,dump(a['data'])))
         app.event('public_assets_collected',{'project_id':pid,'images':len(assets),'mode':'mock_only','source':source})
-    return {'status':'imported','project_id':pid,'source':source,'images':len(assets),'pixels':[a['data']['pixels'] for a in assets],'download_errors':download_errors}
+    return {'status':'imported','project_id':pid,'source':source,'images':len(assets),'pixels':[a['data']['pixels'] for a in assets],
+            'download_errors':download_errors,'existing_project':bool(existing)}
 
 
 def collect(app,client=None,force=False):
@@ -475,7 +481,8 @@ def collect(app,client=None,force=False):
                     stat['qualified']+=int(check['effective_count']>=9)
                     imported+=int(check['effective_count']>=9)
                     if check['effective_count']<9 and result.get('status')=='imported':
-                        _discard_incomplete_project(app,result['project_id'])
+                        if result.get('existing_project'):_discard_project_assets(app,result['project_id'])
+                        else:_discard_incomplete_project(app,result['project_id'])
                         result['discarded_after_gate']=True
             except Exception as e:
                 reason=str(e)[:160] or type(e).__name__

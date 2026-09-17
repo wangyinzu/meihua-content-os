@@ -121,6 +121,17 @@ class PublicAssetTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertFalse(any(p['id']==project_id for p in self.app.rows('projects')))
         self.assertFalse(any(a['project_id']==project_id for a in self.app.rows('assets')))
+
+    def test_missing_media_recovery_preserves_referenced_project(self):
+        from public_assets import _discard_project_assets
+        project_id='referenced-public-project'
+        with self.app.db:
+            self.app.db.execute('INSERT INTO projects VALUES(?,?)',(project_id,json.dumps({'source':'https://www.som.com/projects/sample','public_collection':True})))
+            self.app.db.execute('INSERT INTO assets VALUES(?,?,?)',('missing-asset',project_id,json.dumps({'path':'media/missing.jpg'})))
+            self.app.db.execute('INSERT INTO contents VALUES(?,?,?)',('referencing-content',project_id,'topic'))
+        _discard_project_assets(self.app,project_id)
+        self.assertTrue(any(p['id']==project_id for p in self.app.rows('projects')))
+        self.assertFalse(any(a['project_id']==project_id for a in self.app.rows('assets')))
         self.assertTrue(all(s['nine_image_rate']>0 for s in SOURCES if s['status']=='active'))
     def test_sasaki_adapter_excludes_language_duplicates(self):
         class Client:
