@@ -33,3 +33,15 @@
 
 发现 Secret 时停止读取和复制，只报告暴露位置与处置建议，不展示值。完成只读报告后等待所有者明确授权再进入任何修改阶段。
 
+## 最终审计增量（2026-09-17）
+
+除上述范围外，必须独立核验以下最新陈述，仍不得修改或触发：
+
+- `main:6583db9` 的周工作流是否真正读取 `control-center-pages` 的 `autonomous_operation`，并在每个项目之间再次检查。
+- 周四补库、周五至周日生产、周一交付，以及先 7 primary 后 7 backup 是否由代码和测试共同约束。
+- `cloud_weekly_gate.py` 是否按 run ID 管理 Gate，并在 Autonomous OFF、paused 或 Publishing 未锁定时 fail closed。
+- `content-os-data:c3527bb` 的 30 次调用、11 成功/19 失败、零 ready-to-publish 是否与投影一致；不得把 Mock No-Codex 测试解释为真实 AI 生产成功。
+- `control-center-pages:9d72221` 之后的 System 开关、图片代理、缓存和移动端约束是否已经在线，且 API 未认证时仍由 Access 阻断。
+- Autonomous ON 是否只授权既有 Weekly Automation，未打开真实发布、未放宽 Guardrails、未建立第二套 scheduler。
+
+审计报告必须把“代码链路验证通过”“云端部署可达”“真实 Provider 生产完成”分成三项结论。当前事实预期为：前两项通过，第三项因 Provider Timeout 尚未通过；Spark 必须自行验证后再采用。

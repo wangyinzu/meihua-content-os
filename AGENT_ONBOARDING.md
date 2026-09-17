@@ -48,3 +48,26 @@
 
 必须先获所有者批准：Secret/登录/OAuth、付费、预算硬上限提高、真实平台发布、账号权限、删除/覆盖长期数据、Provider/Base URL/API Key/模型变更、核心架构/业务目标改变、安全事件和不可逆操作。
 
+## 8. 当前生产基线与日常运营
+
+全新 Agent clone 后必须记录并比较以下基线，不应假设它们永远不变：
+
+- `main`：功能基线 `6583db9` 或更新；后端、Weekly Automation 与交接文档以当前 HEAD 为准。
+- `control-center-pages`：`9d72221` 或更新；Cloudflare Pages/Functions、Control Plane。
+- `content-os-data`：`c3527bb` 或更新；唯一长期业务状态。
+- Control Plane：`autonomous_operation=true`、`paused=false`、`ai_enabled=false`、`publishing_disabled=true`（截至本基线）。
+- 测试：Python 225；Node 安全断言 26。
+
+日常周循环不需要 Agent：只要 Autonomous Operation 保持 ON，GitHub Actions 每天 01:00 UTC 唤醒，周四补库、周五至周日生产并跨窗口恢复。Agent 不应手工打开 AI Gate；`weekly-content-cycle.yml` 为活动 plan 自动取得 Gate，结束路径自动释放。System 页的总开关与手动 AI 开关语义不同，后者不创建周任务。
+
+首次真实生产并未产出 ready-to-publish：长期状态有 30 AI calls（11 completed / 19 failed），主要错误为 TimeoutError。接管时先读 `content-os-data` 最新提交和当前 Actions；不要依据旧 artifact 或上文 Run #8 状态重跑。六项目一次性 workflow 已恢复常规 `$25` 限制，不是日常入口。
+
+## 9. Fresh Agent 首次接管验收
+
+1. clone 后确认六份交接文件可从 `main` 读取，并 fetch 三个生产分支。
+2. 在无 Secret 环境运行完整 Python 与 Node 测试；测试必须不发真实 AI 请求。
+3. 只读解析 `business-state.json`，核对 portable format/hash、live/mock 隔离、表计数和 Publishing OFF。
+4. 检查 Weekly workflow、Control Plane schema、Functions 的 Access 鉴权与 Pages 构建目录。
+5. 请求所有者在 GitHub、Cloudflare 原生界面授予最小权限；不得要求其在聊天中发送 Secret。
+6. 授权后先做 fetch、`/api/live`、Pages deployment 和无 AI projection 验证，再承担修改或恢复任务。
+7. 只有在所有者单独批准真实 AI/预算后才运行生产；真实平台发布仍不得执行。

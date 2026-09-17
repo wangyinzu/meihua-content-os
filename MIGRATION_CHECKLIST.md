@@ -7,7 +7,7 @@
 - [x] `content-os-data` 的 portable 业务状态结构和版本历史。
 - [x] `control-center-pages` 的 Web App、Functions、控制协议和派生视图。
 - [x] Discovery、URL Import、九图、AI、Review、Human Last Mile、Memory 的实现证据。
-- [x] 当前六项目目标、Villa DR 阻断、Run #7 问题、`614f30f` 修复和 Run #8 的精确失败状态。
+- [x] 六项目 Run #8 历史、Villa DR 阻断、Run #7 问题与 `614f30f` 修复；当前状态见“最终接管增量”。
 - [x] 权限名称与安全迁移路径；文档不含任何真实 Secret。
 
 ## 需要所有者手动授权/连接
@@ -32,7 +32,7 @@
 ## 当前仍需人工处理
 
 - [ ] 首次把新 Agent 加入 GitHub/Cloudflare 必须由所有者在原生界面授权。
-- [ ] 六项目生产尚未完成；Run #8 中 Villa HA 已耗尽临时恢复次数，其余五项为 `StopIteration`，必须先离线定位根因，不能直接重跑。
+- [ ] 六项目生产尚未完成；Run #8 的 `StopIteration` 是历史状态，当前 Run #11 后状态见“最终接管增量”，仍不得直接重跑。
 - [ ] 抖音/小红书官方自动发布权限不可用，最后发布继续人工完成。
 - [ ] 没有真实发布指标，因此 Memory/Learning 没有可迁移的真实结论样本。
 - [ ] 本地未跟踪的缓存/样本约 87 MB 不应提交；长期数据已有云端路径，清理需避开活动进程。
@@ -52,3 +52,23 @@
 ## 最终判定标准
 
 代码、业务状态、长期资产、前端、Functions、工作流、控制协议、权限名称和恢复程序均已有可移植入口；没有关键 Secret 被导出。新 Agent 获得所有者的 GitHub、Cloudflare 和任务级授权后，可以完整修改、测试、部署、恢复和维护系统。验收时仍必须实测 clone、全量测试、Pages preview/production deployment 和一次无 AI 的状态恢复，不能只凭文档宣布生产可用。
+
+## 最终接管增量（2026-09-17）
+
+- [x] Weekly Automation 最终时间表、14 篇主备结构和数据库表已记录。
+- [x] run-owned AI Gate、Autonomous ON/OFF、项目间安全暂停与未来窗口恢复已记录。
+- [x] No-Codex Survival 的代码链路和 Mock 边界已记录；未把 Mock 当真实生产。
+- [x] 首次生产已更新到 Run #11 后状态：30 calls、11 completed、19 failed、0 ready-to-publish，Provider Timeout 为主要瓶颈。
+- [x] 素材严格库存 7、生产/Mock 数据隔离、durable asset 与 checkpoint 分工已记录。
+- [x] Control Center 实时 API、图片修复、缓存、Access、Toronto edge 与响应式收尾已记录。
+- [x] 功能基线 commit：`main:6583db9`、`control-center-pages:9d72221`、`content-os-data:c3527bb`；交接文档以 `main` 当前 HEAD 为准。
+- [x] 最新测试：Python 225/225；Cloudflare/API 26/26。
+- [x] Autonomous 当前 ON、AI Gate OFF、Publishing OFF；状态均在云端持久化。
+
+### Fresh Agent Takeover Simulation 判据
+
+全新电脑只需 GitHub 仓库和本交接包即可完成只读理解、分支恢复、无 Secret 测试、状态解析和修改方案；获得 GitHub push/Actions 与 Cloudflare Pages/Access 授权后，可以修改、测试、部署和回滚 backend、Web App、Functions、workflows 与控制配置。AI Secret 由所有者留在 GitHub Actions，Agent无需获得其值；真实 AI、预算提高和发布仍需任务级批准。
+
+接管仍有两个外部边界：真实 Provider 稳定性未通过首次六项目验收；抖音/小红书没有官方自动发布权限。两者不阻断代码、部署和日常 Weekly scheduler 的接管，但会分别限制真实内容完成率和最后自动提交。
+
+最终判断：迁移材料已经覆盖产品目标 → 架构 → 数据状态 → Control Center → Weekly/Autonomous → AI/Guardrails → Discovery/Assets → Publishing → Memory/Learning → 部署运维 → 故障恢复 → 修改/测试/部署/回滚。通过全新 clone 与测试后，可标记“新电脑 + 新 Agent + 无聊天历史可接管”。

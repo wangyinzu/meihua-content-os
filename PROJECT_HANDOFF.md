@@ -99,7 +99,9 @@ Publish Package 包含最终图片、顺序、封面、标题、正文、hashtag
 
 Pages Functions `/api/live`、`/api/control`、`/api/asset`、`/api/login` 通过 Cloudflare Access JWT 验证身份，再以最小权限 GitHub token 读取/写入私有仓库。静态前端不可获得该 token。
 
-## 10. 当前六项目生产任务
+## 10. 六项目生产任务历史快照（Run #8）
+
+> 本节保留当时的审计记录；当前状态以第 13 节为准。
 
 目标：Villa HA、Valley Headquarters and Ethan & the Bean、eleven50、Shinnecock、Casa Akíga、Stony Hill。Villa DR 只有 6 张有效图，继续硬阻断。
 
@@ -119,3 +121,37 @@ Villa HA 视觉结果已缓存；文案阶段连续出现供应商 TimeoutError�
 ## 12. 关键入口
 
 后端核心：`content_os.py`、`pipeline.py`、`runner.py`、`operations.py`。AI：`model_adapter.py`、`responses_decoder.py`、`ai_guardrails.py`、`ai_decision.py`。采集：`public_assets.py`、`architecture_source_registry.py`、`cloud_url_import.py`。持久化：`persistence.py`、`durable_assets.py`、`cloud_v1.py`。前端源在 `control-center-pages:control-center/`，Functions 在 `control-center-pages:functions/api/`。云端工作流在 `.github/workflows/`。
+
+## 13. 生产验收后状态更新（2026-09-17，优先于上文过期运行快照）
+
+### Weekly Automation 与 No-Codex 运行模型
+
+`weekly-content-cycle.yml` 是当前长期周循环入口，每天 `01:00 UTC`（上海 09:00）由 GitHub Actions 唤醒。`weekly_automation.py` 按上海时区执行：周四建立/恢复补库 checkpoint；周五、周六、周日从 checkpoint 继续 AI 生产；周一只交付既有结果，不生产。计划固定为下一周 7 天，每天一篇 `primary` 和一篇 `backup`，共 14 个独立 slot；数据库表为 `weekly_plans` 与 `weekly_slots`。生产顺序先 7 篇主稿，再 7 篇备选；网页可以交换同一天主备角色，不重新调用 AI。
+
+`control-center-pages:control-plane.json` 的 `autonomous_operation` 是长期云端总授权，当前为 `true`。工作流启动时读取该字段；OFF 同时设置 `paused=true`、`ai_enabled=false` 并移除运行所有权，阻止新周任务。运行中的 `weekly_automation.run()` 会在每个项目之间重新读取控制平面，OFF 后在安全点返回并保留 checkpoint。ON 恢复长期授权，下一计划窗口从未完成 slot 继续。该状态在私有分支持久化，不依赖浏览器、本机或 Codex。
+
+AI Gate 由 `cloud_weekly_gate.py` 按 GitHub run ID 获取所有权：只有 Autonomous ON、未暂停、真实发布关闭时可打开；工作流 `always()` 路径关闭本 run 拥有的 Gate。Provider timeout、429/503、预算或窗口阻断均保留 admission/cache key 和业务 checkpoint；有限重试后保持 recoverable，未来窗口继续缺失阶段，成功调用不得重做。
+
+### 当前真实生产与数据
+
+`content-os-data` 当前提交 `c3527bb`。`live_ai` 的持久状态为：7 projects、69 assets、14 facts、7 contents、18 revisions、6 reviews、30 AI calls、30 admissions、3 decisions、0 queue、0 publish jobs、0 content/strategy memory、0 experiments。30 次调用中 11 completed、19 failed；已记录 Token 为 144,056 input、18,520 output，reasoning usage 未返回；失败包括 11 TimeoutError、3 invalid_model_json、2 HTTP 400、2 HTTP 429、1 AIUnavailable。Actual Cost 未由供应商可靠返回，不能用 Reserved Budget 冒充实际费用。
+
+首次六项目生产已运行至 Run #11 后停止，AI Gate 已关闭，常规限制已恢复。六个目标仍未完成 Review Gate，`ready_to_publish=0`：Villa HA 对同一输入达到有限恢复上限；另外五项在后续轮次获得部分视觉成功结果，但最终仍因 Provider Timeout 暂停。最新整批记录的保守周预算占用为 `$40.00`、估算 Token 预算占用 907,454；这是 admission 的保守预留口径，不是实际账单。不得再沿用上文 Run #8 的 `StopIteration` 作为当前最终状态，也不得盲目重跑。
+
+公开素材严格库存仍为 7 个九图合格项目，库存等级 Critical。`public_mock` 持久状态另有 17 projects / 138 assets，用于采集与规则验证，不得当成 17 个生产合格项目或真实发布数据。
+
+### Control Center 最终状态
+
+生产站为 `https://meihua-control-center.pages.dev/`，Cloudflare Toronto 边缘验证为 `YYZ`。前端功能基线提交 `9d72221`；后端功能基线提交 `6583db9`；交接文档提交以 `main` 的当前 HEAD 为准。System 页新增 `Autonomous Operation — ON/OFF`、AI Gate、下一运行窗口和最近周任务；受保护的 `/api/live` 提供实时投影，`/api/control` 使用 Access 身份、同源检查、二次确认、request ID 与 optimistic version，`/api/asset` 从私有 durable Release 代理图片并校验签名、类型和大小。未认证 `/api/*` 由 Cloudflare Access 重定向；静态 HTML/状态 no-cache，JS/CSS 一小时 revalidate，静态图片一年 immutable，受保护图片一天 private cache。
+
+图片故障的已修复根因是实时项目覆盖静态库存时丢失 `durable_asset_id`；`cloud_cockpit_snapshot.merge_inventory()` 现在把长期资产 ID 合入实时项目，Function 再转换为同源 `/api/asset` 路由。最终 UI 已清除原始 JSON/hash/debug 字段，并完成桌面、iPad 横竖屏和手机收尾。
+
+### 最新验证与剩余限制
+
+- 后端完整回归：225/225 passed。
+- Cloudflare/API 安全断言：26/26 passed。
+- Mock No-Codex Survival：跨周创建、14 slot、Provider 一次超时后恢复、OFF 安全暂停、ON 后续跑均通过；没有真实 AI 调用。
+- 公网 HTTPS、Toronto `YYZ`、静态资源、Access 保护均已验证。
+- 真实 Provider 的高 Timeout 比例仍是首要外部瓶颈；代码链路通过不等于真实 14 篇已生产完成。
+- 自动发布能力仍不可用，Publishing OFF；Human Last Mile 不变。
+- 周任务依赖 GitHub Actions、AI Secret/额度、Repository Variables、私有数据分支和 Cloudflare/GitHub 集成持续有效；任何一项失效都会进入暂停或降级状态。

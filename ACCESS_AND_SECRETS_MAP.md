@@ -24,3 +24,15 @@ AI Base URL 与模型名不是 Secret，但未经所有者批准不得更改。�
 4. 授权后用最小无破坏动作验证；真实 AI、预算变更和发布仍需单独批准。
 5. 怀疑泄露时立即暂停、轮换、审计日志；不得把旧值写入事故报告。
 
+## 最终权限补充
+
+| 服务/控制 | 用途 | 最小权限或状态 | 配置位置 / 名称 | 新环境验证 |
+|---|---|---|---|---|
+| Weekly Autonomous Control | 长期授权周任务创建与恢复，不是 Secret | 仅经 Access 认证的所有者可切换 | 私有 `control-center-pages:control-plane.json` 字段 `autonomous_operation`；同时受 `paused`、`ai_enabled`、`publishing_disabled` 约束 | 登录 Control Center System 读取状态；OFF/ON 写入应产生 receipt；禁止为验证触发 AI |
+| Weekly Actions scheduler | 无本地电脑时每日唤醒 | Actions schedule 可运行；仓库保持 private；workflow `contents:write/actions:write` | `.github/workflows/weekly-content-cycle.yml` | Actions 页面可见 cron run；OFF 时只检查控制状态、不创建业务任务 |
+| Durable business branch | 跨 run、跨电脑恢复业务状态 | Actions 内建 token 对单仓库 contents:write | `content-os-data:business-state.json` | clone/fetch 后校验 `meihua-portable-v1` 与 sha256；不得打印完整文件到日志 |
+| Durable image Releases | 合格原图长期保存 | 单仓库 Release read/write；Function 只需读取 | 私有 GitHub Release assets；业务记录保存 asset ID | 认证 `/api/asset` 返回允许的图片 MIME、ETag 和 private cache；不得公开 Release URL/token |
+
+Cloudflare Pages 当前还依赖 GitHub 集成对 `control-center-pages` 的自动部署授权。新 Agent 若只获得仓库权限，可以修改和 push，但不能查看 Cloudflare deployment 日志、Access policy 或 Production Variables；这三项仍需所有者在 Cloudflare 原生界面单独授权。
+
+日常 Autonomous ON 不构成对以下事项的授权：更换 Provider/Base URL/模型、提高预算、创建或轮换 Secret、修改 Access policy、真实 AI 诊断调用、真实平台发布、删除长期数据。正常 Weekly Automation 只能在已经配置的现有 Guardrails 与账户额度内运行。
