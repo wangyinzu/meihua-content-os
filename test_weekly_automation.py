@@ -1,4 +1,6 @@
 import tempfile,unittest
+import os
+from unittest.mock import patch
 from datetime import datetime,timezone
 from pathlib import Path
 from fixtures import init_mock
@@ -57,6 +59,17 @@ class WeeklyAutomationTests(unittest.TestCase):
         swap(self.app,plan,day)
         after={r['role']:r['project_id'] for r in self.app.db.execute('SELECT role,project_id FROM weekly_slots WHERE plan_id=? AND day=?',(plan,day))}
         self.assertEqual(after['primary'],before['backup']);self.assertEqual(after['backup'],before['primary'])
+    def test_autonomy_off_pauses_between_slots_without_losing_checkpoint(self):
+        create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
+        def producer(app,pid,now,auto_approve,automated):calls.append(pid);return {'project_id':pid,'content_id':'MH-'+pid,'status':'needs_approval'}
+        states=iter([{'autonomous_operation':True},{'autonomous_operation':False}])
+        def admission(ai=False,autonomous=False):
+            if not next(states)['autonomous_operation']:raise RuntimeError('cloud_autonomy_disabled')
+        with patch.dict(os.environ,{'GITHUB_ACTIONS':'true'}),patch('cloud_control_gate.admit',side_effect=admission):
+            result=run(self.root,self.now,producer,persist=False)
+        self.assertEqual(result['state'],'paused');self.assertEqual(result['completed'],1);self.assertEqual(len(calls),1)
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
     def test_scheduler_to_durable_projection_mock_chain(self):
         create_plan(self.app,self.ids,self.now);self.app.close()
         result=run(self.root,self.now,self.producer,persist=False);self.assertEqual(result['completed'],14)
@@ -72,6 +85,23 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual(len(view['weekly_plan']['slots']),14)
         self.assertEqual(view['weekly_plan']['plan']['state'],'needs_approval')
         from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+    def test_no_codex_survival_across_failure_and_next_week(self):
+        first=create_plan(self.app,self.ids,self.now);self.app.close();attempts={}
+        def transient(app,pid,now,auto_approve,automated):
+            attempts[pid]=attempts.get(pid,0)+1
+            if pid==self.ids[0] and attempts[pid]==1:raise TimeoutError('provider_timeout')
+            return self.producer(app,pid,now,auto_approve,automated)
+        interrupted=run(self.root,self.now,transient,persist=False)
+        self.assertEqual((interrupted['state'],interrupted['completed'],interrupted['failed']),('recoverable',13,1))
+        recovered=run(self.root,self.now+__import__('datetime').timedelta(days=1),transient,persist=False)
+        self.assertEqual((recovered['state'],recovered['completed']),('needs_approval',14))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai');second_now=self.now+__import__('datetime').timedelta(days=7)
+        second=create_plan(self.app,self.ids,second_now)
+        self.assertNotEqual(first,second);self.app.close()
+        next_week=run(self.root,second_now,self.producer,persist=False)
+        self.assertEqual((next_week['state'],next_week['completed']),('needs_approval',14))
         self.app=PreparationRuntime(self.root/'live_ai')
 
 if __name__=='__main__':unittest.main()

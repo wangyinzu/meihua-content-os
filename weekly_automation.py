@@ -102,6 +102,17 @@ def run(root,now=None,producer=produce,persist=True):
         results=[]
         for slot in app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall():
             if slot['status'] in TERMINAL:continue
+            if os.environ.get('GITHUB_ACTIONS')=='true':
+                try:
+                    from cloud_control_gate import admit
+                    admit(ai=True,autonomous=True)
+                except RuntimeError as exc:
+                    if str(exc) in ('cloud_autonomy_disabled','cloud_control_paused','cloud_ai_disabled'):
+                        with app.db:
+                            state,done,failed=refresh(app,plan['id'],str(exc))
+                            app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'reason':str(exc),'publishing_disabled':True})
+                        return {'plan_id':plan['id'],'state':'paused','completed':done,'failed':failed,'results':results,'reason':str(exc),'publishing_disabled':True}
+                    raise
             try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=True)
             except Exception as exc:r={'project_id':slot['project_id'],'status':'recoverable','reason':type(exc).__name__}
             status=r.get('status','recoverable')

@@ -11,6 +11,11 @@ class CloudControlTests(unittest.TestCase):
  def test_ai_off(self):
   with patch.dict(os.environ,{'GITHUB_ACTIONS':'true'}):
    with self.assertRaisesRegex(RuntimeError,'ai_disabled'):admit(True,fetch=self.fetch({'version':1,'paused':False,'ai_enabled':False,'publishing_disabled':True}))
+ def test_autonomous_off(self):
+  with patch.dict(os.environ,{'GITHUB_ACTIONS':'true'}):
+   with self.assertRaisesRegex(RuntimeError,'autonomy_disabled'):admit(autonomous=True,fetch=self.fetch({'version':1,'paused':False,'ai_enabled':False,'autonomous_operation':False,'publishing_disabled':True}))
+ def test_autonomous_on(self):
+  with patch.dict(os.environ,{'GITHUB_ACTIONS':'true'}):self.assertTrue(admit(autonomous=True,fetch=self.fetch({'version':1,'paused':False,'ai_enabled':False,'autonomous_operation':True,'publishing_disabled':True}))['autonomous_operation'])
  def test_allow_without_ai(self):
   with patch.dict(os.environ,{'GITHUB_ACTIONS':'true'}):self.assertFalse(admit(fetch=self.fetch({'version':1,'paused':False,'ai_enabled':False,'publishing_disabled':True}))['paused'])
  def test_invalid_or_publish_open(self):

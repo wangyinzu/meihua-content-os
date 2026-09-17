@@ -10,7 +10,7 @@ def api(path,method='GET',body=None):
     return json.loads(p.stdout)
 def update(action,run_id):
     item=api(f'contents/control-plane.json?ref={BRANCH}');state=json.loads(base64.b64decode(item['content']))
-    if state.get('publishing_disabled') is not True or state.get('paused'):raise RuntimeError('weekly_gate_refused')
+    if state.get('publishing_disabled') is not True or state.get('paused') or state.get('autonomous_operation') is not True:raise RuntimeError('weekly_gate_refused')
     gate=state.get('weekly_gate')
     if action=='on':
         gate={'run_id':run_id,'opened_at':datetime.now(timezone.utc).isoformat()};state['weekly_gate']=gate;state['ai_enabled']=True

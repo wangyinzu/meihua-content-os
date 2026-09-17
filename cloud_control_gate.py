@@ -15,9 +15,10 @@ def read_control(fetch=None):
         return c
     except Exception:raise RuntimeError('cloud_control_unavailable') from None
 
-def admit(ai=False,fetch=None):
+def admit(ai=False,autonomous=False,fetch=None):
     if os.environ.get('GITHUB_ACTIONS')!='true':return
     c=read_control(fetch)
+    if autonomous and not c.get('autonomous_operation',False):raise RuntimeError('cloud_autonomy_disabled')
     if c['paused']:raise RuntimeError('cloud_control_paused')
     if ai and not c['ai_enabled']:raise RuntimeError('cloud_ai_disabled')
     return c

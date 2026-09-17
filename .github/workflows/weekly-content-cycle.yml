@@ -36,16 +36,32 @@ jobs:
       MAX_AI_CALLS_PER_DAY: '30'
     steps:
       - uses: actions/checkout@v4
+      - name: Check persistent autonomous operation permission
+        id: autonomy
+        run: |
+          git fetch origin control-center-pages --depth=1
+          python - <<'PY'
+          import json,os,subprocess
+          control=json.loads(subprocess.check_output(['git','show','origin/control-center-pages:control-plane.json']))
+          enabled=control.get('autonomous_operation') is True and control.get('paused') is not True
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('enabled='+str(enabled).lower()+'\n')
+          PY
       - uses: actions/setup-python@v5
+        if: steps.autonomy.outputs.enabled == 'true'
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
+        if: steps.autonomy.outputs.enabled == 'true'
       - run: python cloud_v1.py restore --root runtime
+        if: steps.autonomy.outputs.enabled == 'true'
       - name: Regression before production
+        if: steps.autonomy.outputs.enabled == 'true'
         run: python -m unittest test_weekly_automation test_ai_guardrails test_image_policy test_six_project_production
       - name: Supply inventory and create/reuse weekly checkpoint
+        if: steps.autonomy.outputs.enabled == 'true'
         run: python weekly_automation.py supply --root runtime ${{ inputs.force_start && '--force' || '' }}
       - name: Detect an active production checkpoint in the Friday-Sunday window
+        if: steps.autonomy.outputs.enabled == 'true'
         id: checkpoint
         run: |
           python - <<'PY'
@@ -58,22 +74,23 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('active='+('true' if active and production_day else 'false')+'\n')
           PY
       - name: Persist inventory and plan before AI
+        if: steps.autonomy.outputs.enabled == 'true'
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
       - name: Open run-owned AI gate
         if: steps.checkpoint.outputs.active == 'true'
         run: python cloud_weekly_gate.py on --run-id '${{ github.run_id }}'
       - name: Verify cloud AI admission
         if: steps.checkpoint.outputs.active == 'true'
-        run: python -c "from cloud_control_gate import admit;admit(ai=True)"
+        run: python -c "from cloud_control_gate import admit;admit(ai=True,autonomous=True)"
       - name: Continue only missing weekly stages
         if: steps.checkpoint.outputs.active == 'true'
         run: python weekly_automation.py run --root runtime
       - name: Persist final checkpoint
-        if: always()
+        if: always() && steps.autonomy.outputs.enabled == 'true'
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
       - name: Close run-owned AI gate
         if: always() && steps.checkpoint.outputs.active == 'true'
         run: python cloud_weekly_gate.py off --run-id '${{ github.run_id }}'
       - name: Refresh Control Center projection
-        if: always()
+        if: always() && steps.autonomy.outputs.enabled == 'true'
         run: python cloud_cockpit_snapshot.py --root runtime --push
