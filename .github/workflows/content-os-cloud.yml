@@ -16,7 +16,9 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
-      CLOUD_CHECKPOINT_MAX_MB: '64'
+      # Short-term original-media cache only. Durable business state remains on
+      # content-os-data; the per-batch 60 MB network download guard is unchanged.
+      CLOUD_CHECKPOINT_MAX_MB: '128'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

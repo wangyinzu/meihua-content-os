@@ -19,11 +19,11 @@ from fixtures import dhash
 from architecture_source_registry import active_source_urls
 
 AGENT = 'MeihuaContentOS-Research/1.0'
-DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com',
+DEFAULT = {'enabled': False, 'sources': active_source_urls()+['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com',
            'https://www.dezeen.com/architecture/', 'https://www.designboom.com/architecture/',
            'https://architizer.com/projects/', 'https://divisare.com/villas', 'https://divisare.com/single-family-houses',
            'https://archinect.com/home/projects', 'https://worldarchitecture.org/',
-           'https://www.e-architect.com/projects', 'https://www.metalocus.es/en']+active_source_urls(),
+           'https://www.e-architect.com/projects', 'https://www.metalocus.es/en'],
            'projects_per_run': 2, 'pages_per_source': 4, 'images_per_project': 16,
            'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
 
