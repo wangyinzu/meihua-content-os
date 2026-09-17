@@ -52,10 +52,10 @@ def transfer(public,app,pid):
 def prepare_existing(app,pid):
     rows=[a for a in app.rows('assets') if a['project_id']==pid and not a['data'].get('editorial_exclusion')]
     restore_missing(app,asset_ids={a['id'] for a in rows if a['data'].get('durable_store')})
+    from cloud_v1 import hydrate
+    hydrate(app,{a['id'] for a in rows})
     accepted=set(assess(app,rows,pid)['accepted_ids'][:10])
     if len(accepted)<9:raise AIUnavailable('restored_candidate_requires_nine_assets')
-    from cloud_v1 import hydrate
-    hydrate(app,accepted)
     with app.db:
         for a in rows:
             a['data']['ai_processing_allowed']=a['id'] in accepted

@@ -35,7 +35,7 @@ class SixProjectProductionTests(unittest.TestCase):
             order.append('assess');return {'accepted_ids':[a['id'] for a in assets]}
         with patch('six_project_production.restore_missing',restore), patch('six_project_production.assess',assess), patch('cloud_v1.hydrate',lambda *args:order.append('hydrate')):
             accepted=prepare_existing(app,'villa')
-        self.assertEqual(order[:2],['restore','assess'])
+        self.assertEqual(order,['restore','hydrate','assess'])
         self.assertEqual(len(accepted),9)
 
 
