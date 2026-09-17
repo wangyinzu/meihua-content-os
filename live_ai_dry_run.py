@@ -64,7 +64,8 @@ class PreparationRuntime(Runtime):
         r['publication_hard_blocks']=r['hard_blocks']
         r['hard_blocks']=[b for b in r['hard_blocks'] if b['code'] not in deferred]
         r['rights_result']='public_source_preparation_only'
-        r['status']='blocked' if r['hard_blocks'] else 'needs_approval'
+        approved=self.db.execute('SELECT 1 FROM approvals WHERE content_id=? AND platform=? AND version=? AND binding=?',(cid,platform,r['version'],r['binding'])).fetchone()
+        r['status']='blocked' if r['hard_blocks'] else 'ready_to_publish' if approved else 'needs_approval'
         r['publication_allowed']=False
         if persist:
             with self.db:

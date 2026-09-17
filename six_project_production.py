@@ -13,7 +13,7 @@ from persistence import GitHubBranchStore,export_state
 from nine_image_ai import batches,check_visual,combine_reviews,resume_call,VISUAL_PROMPT
 from fixtures import init_mock
 
-CAPS={'daily_cost':42,'weekly_cost':63,'dry_run_total_cost':63}
+CAPS={'daily_cost':65,'weekly_cost':65,'dry_run_total_cost':65}
 
 def durable_candidates(app):
     qualified=[]
@@ -31,14 +31,16 @@ def transfer(public,app,pid):
     accepted=set(assess(public,rows,pid)['accepted_ids'][:10])
     if len(accepted)<9:raise AIUnavailable('restored_candidate_requires_nine_assets')
     pdata=dict(project['data'],test_only=False,ai_processing_allowed=True,template=None)
+    if pdata.get('medium') not in ('photography','rendering'):pdata['medium']='unknown'
     facts=[f for f in public.rows('facts') if f['project_id']==pid and f['data'].get('verified')]
     observations=[{'fact_id':f['id'],'text':f['data']['value']} for f in facts if isinstance(f['data'].get('value'),str)][:4]
     if not observations:
         fid=pid+':source-title';observations=[{'fact_id':fid,'text':'项目名称：'+pdata.get('name',pid)+'。'}]
         facts=[{'id':fid,'project_id':pid,'data':{'value':observations[0]['text'],'verified':True,'source':pdata['source']}}]
     host=urlparse(pdata['source']).hostname or '公开项目页'
+    medium_label='实景摄影' if pdata['medium']=='photography' else '效果图' if pdata['medium']=='rendering' else '影像性质待人工核验'
     pdata.update(observations=observations,title=pdata.get('name',pid)+'空间 X 细节',
-                 attribution=f"案例分享｜{pdata.get('name',pid)}\n图片来源：{host} 公开项目页")
+                 attribution=f"案例分享｜{pdata.get('name',pid)}｜{medium_label}\n图片来源：{host} 公开项目页")
     with app.db:
         app.db.execute('INSERT INTO projects VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',(pid,dump(pdata)))
         for f in facts:app.db.execute('INSERT INTO facts VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',(f['id'],pid,dump(f['data'])))
@@ -62,12 +64,28 @@ def prepare_existing(app,pid):
             app.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(a['data']),a['id']))
     return accepted
 
+def production_candidate(app,pid):
+    project=next(p for p in app.rows('projects') if p['id']==pid)
+    cid=app.generate(pid)
+    facts=[f for f in app.rows('facts') if f['project_id']==pid and f['data'].get('verified') and f['data'].get('source')]
+    assets=[a for a in app.rows('assets') if a['project_id']==pid and not a['data'].get('editorial_exclusion') and a['data'].get('public_status')=='public_source' and a['data'].get('ai_processing_allowed') is True]
+    if not facts:raise AIUnavailable('candidate_requires_verified_facts')
+    if not 9<=len(assets)<=10:raise AIUnavailable('candidate_requires_nine_to_ten_assets')
+    return {'id':pid,'topic':project['data'].get('topic',project['data'].get('name',pid)),'facts':facts,
+            'assets':[{'id':a['id'],'sha256':a['data']['sha256'],'type':Path(a['data']['path']).suffix} for a in assets],
+            'templates':{pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')},
+            'review':{pl:app.review(cid,pl,False)['status'] for pl in ('douyin','xiaohongshu')}}
+
 def produce(app,pid,now):
     cid=app.generate(pid)
     if cid and all(decision_valid(app,cid,p) for p in ('douyin','xiaohongshu')):
-        return {'project_id':pid,'content_id':cid,'status':'reused_completed'}
-    data=context(app);candidate=next(p for p in data['eligible_projects'] if p['id']==pid)
-    if not 9<=len(candidate['assets'])<=10:raise AIUnavailable('candidate_requires_nine_to_ten_assets')
+        review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
+        if all(x['status']=='needs_approval' for x in review.values()):
+            review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
+        return {'project_id':pid,'content_id':cid,'status':'ready_to_publish' if all(x['status']=='ready_to_publish' for x in review.values()) else 'blocked','review':review,'reused_ai':True}
+    data=context(app)
+    try: candidate=production_candidate(app,pid)
+    except AIUnavailable: raise
     app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':cid,'force_regenerate':False}
     adapter=ResponsesAdapter(app);calls=[];observations=[]
     for batch in batches(candidate['assets']):
@@ -88,10 +106,13 @@ def produce(app,pid,now):
     with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),pid))
     for platform,draft in result['platforms'].items():app.add_revision(cid,platform,draft)
     review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
-    return {'project_id':pid,'content_id':cid,'status':'needs_approval' if all(x['status']=='needs_approval' for x in review.values()) else 'blocked','decision_id':decision,'review':review,'call_ids':calls}
+    if all(x['status']=='needs_approval' for x in review.values()):
+        review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
+    status='ready_to_publish' if all(x['status']=='ready_to_publish' for x in review.values()) else 'blocked'
+    return {'project_id':pid,'content_id':cid,'status':status,'decision_id':decision,'review':review,'call_ids':calls}
 
 def execute(root):
-    if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_63')!='1':raise ValueError('production_budget_authorization_required')
+    if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_65')!='1':raise ValueError('production_budget_authorization_required')
     root=Path(root);public=init_mock(root/'public_test',base=root,count=0);app=PreparationRuntime(root/'live_ai');report={'publishing_disabled':True,'results':[]}
     try:
         schema(app);migrate(app);cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'));cfg.update(CAPS);(app.root/'ai_config.json').write_text(dump(cfg),encoding='utf-8')
@@ -108,7 +129,7 @@ def execute(root):
             # A provider failure for one project must not strand the remaining
             # independent projects. Their own calls still pass through the
             # normal budget, frequency, retry and deduplication guards.
-        report['usage']=usage(app,datetime.now(timezone.utc));report['complete']=len(report['results'])==6 and all(r['status'] in ('needs_approval','reused_completed') for r in report['results'])
+        report['usage']=usage(app,datetime.now(timezone.utc));report['complete']=len(report['results'])==6 and all(r['status'] in ('ready_to_publish','reused_completed') for r in report['results'])
         with app.db:app.event('six_project_production',report)
     finally:public.close();app.close();GitHubBranchStore().save(export_state(root));(root/'six_project_production.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     print(json.dumps({'complete':report['complete'],'results':[{k:r.get(k) for k in ('project_id','status','reason')} for r in report['results']]},ensure_ascii=False))

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from six_project_production import durable_candidates,prepare_existing
+from six_project_production import durable_candidates,prepare_existing,production_candidate
 
 
 class FakeDB:
@@ -43,6 +43,19 @@ class SixProjectProductionTests(unittest.TestCase):
             accepted=prepare_existing(app,'villa')
         self.assertEqual(order,['restore','hydrate','assess'])
         self.assertEqual(len(accepted),9)
+
+    def test_candidate_does_not_require_review_to_be_complete_before_ai(self):
+        class CandidateApp:
+            def rows(self,table):
+                if table=='projects':return [{'id':'p','data':{'topic':'study'}}]
+                if table=='facts':return [{'id':'f','project_id':'p','data':{'verified':True,'source':'https://example.com'}}]
+                return [{'id':f'a{i}','project_id':'p','data':{'sha256':str(i),'path':f'media/a{i}.jpg','public_status':'public_source','ai_processing_allowed':True}} for i in range(9)]
+            def generate(self,pid):return 'MH-P'
+            def latest(self,cid,platform):return {'data':{'rule_version':'v1'}}
+            def review(self,*args,**kwargs):return {'status':'blocked'}
+        candidate=production_candidate(CandidateApp(),'p')
+        self.assertEqual(len(candidate['assets']),9)
+        self.assertEqual(candidate['review'],{'douyin':'blocked','xiaohongshu':'blocked'})
 
 
 if __name__=='__main__':unittest.main()

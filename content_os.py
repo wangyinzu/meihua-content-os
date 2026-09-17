@@ -207,7 +207,8 @@ class OS:
         text = d.get('title', '') + d.get('body', '')
         if any(word in text for word in rules.get('banned_terms', [])):
             block('rules', '命中禁止的夸大或自有项目暗示')
-        medium_label='实景摄影' if ev['project']['data'].get('medium')=='photography' else '效果图'
+        medium=ev['project']['data'].get('medium')
+        medium_label='实景摄影' if medium=='photography' else '影像性质待人工核验' if medium=='unknown' else '效果图'
         if not d.get('source_url') or medium_label not in d.get('attribution', ''):
             block('facts', '缺少来源或效果图说明')
         facts = {r['id']: r['data'] for r in ev['facts']}
