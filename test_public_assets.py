@@ -105,6 +105,19 @@ class PublicAssetTests(unittest.TestCase):
         checkpoint=json.loads((self.app.root/'public_collection_checkpoint.json').read_text())
         self.assertEqual(len(checkpoint['processed']),4)
         self.assertFalse(checkpoint['pending'])
+    def test_repeated_cdn_policy_failure_is_circuit_broken(self):
+        calls=[]
+        class Client:
+            bytes=0
+            def get(_,url,limit=0):
+                calls.append(url)
+                if '/project' in url:
+                    images=''.join(f'<img src="https://cdn.example/{n}.jpg">' for n in range(10))
+                    return url,'text/html',('<h1>Example</h1>'+images).encode()
+                raise ValueError('robots_unavailable')
+        result=ingest(self.app,Client(),'https://example.com/project',DEFAULT|{'replenish':True})
+        self.assertEqual(result['status'],'no_new_hd_images')
+        self.assertEqual(len([url for url in calls if 'cdn.example' in url]),2)
     def test_mock_ai_runs_without_key(self):
         result=run(self.app)
         self.assertEqual(result['state'],'completed')

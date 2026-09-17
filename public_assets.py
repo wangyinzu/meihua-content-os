@@ -305,9 +305,12 @@ def ingest(app,client,url,config):
         return {'status':'rejected_page_image_count','source':source,'discovered_images':len(set(page.images)),'candidate_state':'rejected_insufficient_images'}
     known_urls={canonical(a['data'].get('source_url','')) for a in app.rows('assets') if (app.root/a['data'].get('path','')).is_file()}
     candidates=[];download_errors=[];seen=set();old={a['data']['sha256'] for a in app.rows('assets')}
+    failed_image_hosts={};blocked_image_hosts=set()
     for image_url in dict.fromkeys(page.images):
         if len(candidates)>=min(12,config['images_per_project']):break
         if urlsplit(image_url).scheme!='https':continue
+        image_host=urlsplit(image_url).netloc
+        if image_host in blocked_image_hosts:continue
         if canonical(image_url) in known_urls:continue
         try:
             image_final,mime,data=client.get(image_url,12_000_000)
@@ -321,8 +324,16 @@ def ingest(app,client,url,config):
             seen.add(sha)
             candidates.append((w*h,w,h,sha,image_final,data,mime))
         except Exception as exc:
-            download_errors.append({'url':image_url,'reason':str(exc)[:160]})
-            if 'budget_exhausted' in str(exc):break
+            reason=str(exc)[:160] or type(exc).__name__
+            download_errors.append({'url':image_url,'reason':reason})
+            # Repeated deterministic failures from one CDN must not consume the
+            # entire batch. This does not bypass robots or redirects; it stops
+            # that image host and lets the scheduler try another source.
+            stable=('robots_unavailable','robots_disallow','cross_origin_redirect','public_https_only')
+            if any(code in reason for code in stable):
+                failed_image_hosts[image_host]=failed_image_hosts.get(image_host,0)+1
+                if failed_image_hosts[image_host]>=2:blocked_image_hosts.add(image_host)
+            if 'budget_exhausted' in reason:break
             continue
     candidates.sort(reverse=True,key=lambda x:x[0])
     assets=[];fingerprints=[a['data']['dhash'] for a in app.rows('assets') if a['project_id']==pid and a['data'].get('dhash')]
