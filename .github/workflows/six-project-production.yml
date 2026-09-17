@@ -1,0 +1,55 @@
+name: Six qualified projects production
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  produce:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python cloud_v1.py restore --root runtime
+      - name: Regression without AI credentials
+        run: |
+          cp -r runtime/media media
+          cp -r runtime/rules rules
+          python -m unittest test_ai_guardrails test_budget_resume test_image_policy test_content_os test_cloud
+      - name: Continue only missing production stages
+        env:
+          AI_PROVIDER: openai_compatible
+          AI_BASE_URL: https://zz.liulianggu.com.cn/v1
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          CONTENT_OS_CONTROL_GATE: required
+          MODEL_FAST: gpt-5.6-sol
+          MODEL_MAIN: gpt-5.6-sol
+          MODEL_REASONING: gpt-6-astra
+          SIX_PROJECT_PERIOD_BUDGET_63: '1'
+          AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[],"weekly":[],"monthly":[]}'
+          MAX_AI_CALLS_PER_HOUR: '10'
+          MAX_AI_CALLS_PER_DAY: '30'
+        run: python six_project_production.py
+      - name: Refresh Control Center projection
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python cloud_cockpit_snapshot.py --root runtime --push
+      - name: Preserve non-secret report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: six-project-production
+          path: runtime/six_project_production.json
+          retention-days: 7
+          if-no-files-found: warn

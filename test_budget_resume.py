@@ -16,6 +16,11 @@ class BudgetResumeTests(UpstreamTests):
         with patch.dict('os.environ',{'NINE_IMAGE_PERIOD_BUDGET_25':'1'}):
             check_budget(self.app,p,cfg)
             with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,dict(cfg,dry_run_total_cost=25.01))
+    def test_six_project_budget_requires_exact_authorization(self):
+        p={'now':self.now,'estimated_cost':1.5}
+        cfg=dict(self.config,dry_run_total_cost=63,daily_cost=42,weekly_cost=63)
+        with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,cfg)
+        with patch.dict('os.environ',{'SIX_PROJECT_PERIOD_BUDGET_63':'1'}):check_budget(self.app,p,cfg)
     def test_resume_transient_preserves_success(self):
         from nine_image_ai import resume_call
         import urllib.error

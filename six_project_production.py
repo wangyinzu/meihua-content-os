@@ -1,0 +1,105 @@
+"""Resumable production of the six qualified nine-image projects; never publishes."""
+import json,os,shutil
+from pathlib import Path
+from datetime import datetime,timezone
+from urllib.parse import urlparse
+from content_os import dump
+from live_ai_dry_run import PreparationRuntime,preparation_instruction
+from model_adapter import ResponsesAdapter,schema,usage,AIUnavailable
+from ai_decision import context,visuals,validate_editor,save_decision,decision_valid,POLICY
+from image_policy import assess,migrate
+from durable_assets import restore_missing
+from persistence import GitHubBranchStore,export_state
+from nine_image_ai import batches,check_visual,combine_reviews,resume_call
+from fixtures import init_mock
+
+CAPS={'daily_cost':42,'weekly_cost':63,'dry_run_total_cost':63}
+
+def transfer(public,app,pid):
+    project=next(p for p in public.rows('projects') if p['id']==pid)
+    accepted=assess(public,[a for a in public.rows('assets') if a['project_id']==pid],pid)['accepted_ids']
+    accepted=set(accepted[:10]);restore_missing(public,asset_ids=accepted)
+    pdata=dict(project['data'],test_only=False,ai_processing_allowed=True,template=None)
+    facts=[f for f in public.rows('facts') if f['project_id']==pid and f['data'].get('verified')]
+    observations=[{'fact_id':f['id'],'text':f['data']['value']} for f in facts if isinstance(f['data'].get('value'),str)][:4]
+    if not observations:
+        fid=pid+':source-title';observations=[{'fact_id':fid,'text':'项目名称：'+pdata.get('name',pid)+'。'}]
+        facts=[{'id':fid,'project_id':pid,'data':{'value':observations[0]['text'],'verified':True,'source':pdata['source']}}]
+    host=urlparse(pdata['source']).hostname or '公开项目页'
+    pdata.update(observations=observations,title=pdata.get('name',pid)+'空间 X 细节',
+                 attribution=f"案例分享｜{pdata.get('name',pid)}\n图片来源：{host} 公开项目页")
+    with app.db:
+        app.db.execute('INSERT INTO projects VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',(pid,dump(pdata)))
+        for f in facts:app.db.execute('INSERT INTO facts VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',(f['id'],pid,dump(f['data'])))
+        for a in public.rows('assets'):
+            if a['id'] not in accepted:continue
+            src=public.root/a['data']['path'];dst=app.root/a['data']['path'];dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(src,dst)
+            adata=dict(a['data'],ai_processing_allowed=True)
+            app.db.execute('INSERT INTO assets VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',(a['id'],pid,dump(adata)))
+    return accepted
+
+def prepare_existing(app,pid):
+    rows=[a for a in app.rows('assets') if a['project_id']==pid and not a['data'].get('editorial_exclusion')]
+    accepted=set(assess(app,rows,pid)['accepted_ids'][:10])
+    from cloud_v1 import hydrate
+    hydrate(app,accepted)
+    with app.db:
+        for a in rows:
+            a['data']['ai_processing_allowed']=a['id'] in accepted
+            app.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(a['data']),a['id']))
+    return accepted
+
+def produce(app,pid,now):
+    cid=app.generate(pid)
+    if cid and all(decision_valid(app,cid,p) for p in ('douyin','xiaohongshu')):
+        return {'project_id':pid,'content_id':cid,'status':'reused_completed'}
+    data=context(app);candidate=next(p for p in data['eligible_projects'] if p['id']==pid)
+    if not 9<=len(candidate['assets'])<=10:raise AIUnavailable('candidate_requires_nine_to_ten_assets')
+    app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':cid,'force_regenerate':False}
+    adapter=ResponsesAdapter(app);calls=[];observations=[]
+    for batch in batches(candidate['assets']):
+        c={'project_id':pid,'facts':candidate['facts'],'assets':batch,'scope':'private draft; visible interpretation only; no company participation'}
+        r,ids=resume_call(adapter,'visual_analysis','main',c,now,POLICY+' Analyze these exact images. Return assets: [{asset_id, description, quality_ok:boolean, project_relevant:boolean, coverage_role, near_duplicate_with:[]}]. Distinguish visible appearance from facts; reject low quality, unrelated or near-duplicate images.',visuals(app,dict(candidate,assets=batch),5));observations+=check_visual(r,[x['id'] for x in batch]);calls+=ids
+    focused=dict(data,eligible_projects=[candidate],visual_analysis=observations,visually_available_projects=[pid])
+    prompt=preparation_instruction('editor',POLICY+' Use the sole supplied qualified project. Return selected_project,candidates,rejected,reason,risks,confidence,visual_analysis,platforms. Create independent Douyin and Xiaohongshu Chinese drafts. Each platform must preserve template fields and select exactly 9 distinct supplied images with its own cover and order. Use only verified facts and visible observations; never imply Meihua participation. Include five relevant hashtags.')
+    result,ids=resume_call(adapter,'editor','main',focused,now,prompt);calls+=ids;validate_editor(result,focused)
+    if result.get('selected_project')!=pid or any(len(x['asset_ids'])!=9 for x in result['platforms'].values()):raise AIUnavailable('invalid_nine_image_draft')
+    selected={x for d in result['platforms'].values() for x in d['asset_ids']};reviews=[]
+    for batch in batches([a for a in candidate['assets'] if a['id'] in selected]):
+        rc={'evidence':{'facts':candidate['facts'],'account_bible':data['account_bible'],'history':data['history'],'long_term_memory':data['long_term_memory']},'draft':result,'visible_asset_ids':[a['id'] for a in batch],'all_visual_observations':observations}
+        rp=preparation_instruction('review',POLICY+' Independently audit both full drafts, verified facts and brand rules. For this batch visually verify exactly visible_asset_ids. Return approved:boolean, issues:[], reason, confidence, reviewed_asset_ids exactly matching visible_asset_ids. Fail factual, quality, duplication or source-prohibition problems; human approval and unavailable official publishing APIs are publication limits, not preparation issues.')
+        review,ids=resume_call(adapter,'review','main',rc,now,rp,visuals(app,dict(candidate,assets=batch),5),critical=True);calls+=ids;reviews.append(review)
+    result['independent_review']=combine_reviews(reviews,selected)
+    decision=save_decision(app,'daily',focused,result,calls,now)
+    project=next(p for p in app.rows('projects') if p['id']==pid);project['data']['template']=result['platforms']
+    with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),pid))
+    for platform,draft in result['platforms'].items():app.add_revision(cid,platform,draft)
+    review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
+    return {'project_id':pid,'content_id':cid,'status':'needs_approval' if all(x['status']=='needs_approval' for x in review.values()) else 'blocked','decision_id':decision,'review':review,'call_ids':calls}
+
+def execute(root):
+    if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_63')!='1':raise ValueError('production_budget_authorization_required')
+    root=Path(root);public=init_mock(root/'public_test',base=root,count=0);app=PreparationRuntime(root/'live_ai');report={'publishing_disabled':True,'results':[]}
+    try:
+        schema(app);migrate(app);cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'));cfg.update(CAPS);(app.root/'ai_config.json').write_text(dump(cfg),encoding='utf-8')
+        strict=[]
+        for p in public.rows('projects'):
+            check=assess(public,[a for a in public.rows('assets') if a['project_id']==p['id']],p['id'])
+            if check['effective_count']>=9 and any(a['data'].get('durable_store') for a in public.rows('assets') if a['project_id']==p['id']):strict.append(p['id'])
+        villa=next(p['id'] for p in app.rows('projects') if p['data'].get('name','').lower()=='villa ha')
+        prepare_existing(app,villa)
+        for pid in strict[:5]:transfer(public,app,pid)
+        targets=[villa]+strict[:5];report['targets']=targets
+        for pid in targets:
+            try:result=produce(app,pid,datetime.now(timezone.utc))
+            except Exception as exc:
+                result={'project_id':pid,'status':'paused','reason':str(exc) if isinstance(exc,(AIUnavailable,ValueError)) else type(exc).__name__}
+            report['results'].append(result);GitHubBranchStore().save(export_state(root))
+            if result['status']=='paused':break
+        report['usage']=usage(app,datetime.now(timezone.utc));report['complete']=len(report['results'])==6 and all(r['status'] in ('needs_approval','reused_completed') for r in report['results'])
+        with app.db:app.event('six_project_production',report)
+    finally:public.close();app.close();GitHubBranchStore().save(export_state(root));(root/'six_project_production.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+    print(json.dumps({'complete':report['complete'],'results':[{k:r.get(k) for k in ('project_id','status','reason')} for r in report['results']]},ensure_ascii=False))
+    return report
+
+if __name__=='__main__':execute(Path('runtime'))
