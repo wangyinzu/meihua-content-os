@@ -16,7 +16,7 @@ def public_inventory(raw):
  for row in tables.get('assets',[]):
   data=json.loads(row['data'])
   if data.get('durable_store')!='private_github_release_v1':continue
-  assets.setdefault(row['project_id'],[]).append({'id':row['id'],'project_id':row['project_id'],'pixels':data.get('pixels'),'excluded':None,'visual':None,'available':False})
+  assets.setdefault(row['project_id'],[]).append({'id':row['id'],'project_id':row['project_id'],'pixels':data.get('pixels'),'excluded':None,'visual':None,'available':True,'durable_asset_id':data.get('durable_asset_id')})
  projects=[]
  for row in tables.get('projects',[]):
   durable=assets.get(row['id'],[])
