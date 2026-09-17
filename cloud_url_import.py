@@ -1,7 +1,6 @@
 """Authenticated URL Import runner. Reuses the existing public-asset gates."""
 import argparse,json
 from pathlib import Path
-from urllib.parse import urlsplit
 from cloud_v1 import restore
 from fixtures import init_mock
 from public_assets import PublicClient,DEFAULT,canonical,ingest,public_url
@@ -11,7 +10,6 @@ from image_policy import assess
 
 def run(root,url,request_id):
     url=public_url(url)
-    if urlsplit(url).scheme!='https:':raise ValueError('public_https_only')
     restore(root,Path('cloud-seed.zip'));app=init_mock(Path(root)/'public_test',base=root,count=0);store=GitHubReleaseStore()
     try:
         for event in app.rows('events'):
