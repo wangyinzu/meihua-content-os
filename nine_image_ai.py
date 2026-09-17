@@ -14,6 +14,8 @@ from raw_response_diagnostic import sanitize,capture_body
 from response_diagnostic import request_summary
 from retry_sse_ai import CapturedResponse
 
+VISUAL_PROMPT=POLICY+" Analyze these exact images. Return assets: [{asset_id, description, quality_ok:boolean, project_relevant:boolean, coverage_role, near_duplicate_with:[]}]. Distinguish observable appearance from facts. Mark false if low quality/unrelated. Do not infer factual project data."
+
 
 def batches(items,size=5):
     return [items[i:i+size] for i in range(0,len(items),size)]
@@ -109,7 +111,7 @@ def execute(root):
         adapter=ResponsesAdapter(app);calls=[];observations=[]
         for batch in batches(candidate['assets']):
             visual_context={'project_id':pid,'facts':candidate['facts'],'assets':batch,'scope':'private draft; visible interpretation only; no company participation'}
-            result,ids=resume_call(adapter,'visual_analysis','main',visual_context,now,POLICY+" Analyze these exact images. Return assets: [{asset_id, description, quality_ok:boolean, project_relevant:boolean, coverage_role, near_duplicate_with:[]}]. Distinguish observable appearance from facts. Mark false if low quality/unrelated. Do not infer factual project data.",visuals(app,dict(candidate,assets=batch),5))
+            result,ids=resume_call(adapter,'visual_analysis','main',visual_context,now,VISUAL_PROMPT,visuals(app,dict(candidate,assets=batch),5))
             observations+=check_visual(result,[x['id'] for x in batch]);calls+=ids
         editor_context=dict(data,visual_analysis=observations,visually_available_projects=[pid])
         instruction=preparation_instruction('editor',POLICY+" Choose the provided sufficient candidate. Return selected_project,candidates,rejected,reason,risks,confidence,visual_analysis,platforms. Both platform drafts must contain all template fields; keep attribution/source/fact_ids/rule_version. Each platform must select exactly 9 distinct images from the supplied pool, independently choose order and cover. Do not select near-duplicate views. Default coverage: overall, core spaces, details, supplementary views; explain project-specific adjustment. Generate independent restrained Chinese text with title A X B and five hashtags. These are PHOTOGRAPHS, never call them renderings. Use appearance-only Chinese such as 浅色表面、暖木色、条纹、明暗; do not assert unverified stone/brick/wood species, construction methods, transparency performance or room functions. Explain only what the supplied visual evidence actually supports. Existing template text is reference only. Use evidence, history and memory, not imagined performance.")

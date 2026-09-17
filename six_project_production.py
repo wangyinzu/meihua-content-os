@@ -10,7 +10,7 @@ from ai_decision import context,visuals,validate_editor,save_decision,decision_v
 from image_policy import assess,migrate
 from durable_assets import restore_missing
 from persistence import GitHubBranchStore,export_state
-from nine_image_ai import batches,check_visual,combine_reviews,resume_call
+from nine_image_ai import batches,check_visual,combine_reviews,resume_call,VISUAL_PROMPT
 from fixtures import init_mock
 
 CAPS={'daily_cost':42,'weekly_cost':63,'dry_run_total_cost':63}
@@ -72,7 +72,7 @@ def produce(app,pid,now):
     adapter=ResponsesAdapter(app);calls=[];observations=[]
     for batch in batches(candidate['assets']):
         c={'project_id':pid,'facts':candidate['facts'],'assets':batch,'scope':'private draft; visible interpretation only; no company participation'}
-        r,ids=resume_call(adapter,'visual_analysis','main',c,now,POLICY+' Analyze these exact images. Return assets: [{asset_id, description, quality_ok:boolean, project_relevant:boolean, coverage_role, near_duplicate_with:[]}]. Distinguish visible appearance from facts; reject low quality, unrelated or near-duplicate images.',visuals(app,dict(candidate,assets=batch),5));observations+=check_visual(r,[x['id'] for x in batch]);calls+=ids
+        r,ids=resume_call(adapter,'visual_analysis','main',c,now,VISUAL_PROMPT,visuals(app,dict(candidate,assets=batch),5));observations+=check_visual(r,[x['id'] for x in batch]);calls+=ids
     focused=dict(data,eligible_projects=[candidate],visual_analysis=observations,visually_available_projects=[pid])
     prompt=preparation_instruction('editor',POLICY+' Use the sole supplied qualified project. Return selected_project,candidates,rejected,reason,risks,confidence,visual_analysis,platforms. Create independent Douyin and Xiaohongshu Chinese drafts. Each platform must preserve template fields and select exactly 9 distinct supplied images with its own cover and order. Use only verified facts and visible observations; never imply Meihua participation. Include five relevant hashtags.')
     result,ids=resume_call(adapter,'editor','main',focused,now,prompt);calls+=ids;validate_editor(result,focused)

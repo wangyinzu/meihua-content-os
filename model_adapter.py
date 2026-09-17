@@ -204,7 +204,7 @@ class ResponsesAdapter:
                 return value,call_ids
             except Exception as exc:
                 with self.app.db:self.app.db.execute('UPDATE ai_call_details SET latency_ms=? WHERE call_id=?',(round((time.monotonic()-started)*1000),cid))
-                code='upstream_error' if isinstance(exc,SupplierUpstreamError) else (('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__))
+                code='upstream_error' if isinstance(exc,SupplierUpstreamError) else (str(exc) if isinstance(exc,AIUnavailable) and str(exc) else (('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__)))
                 with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=? WHERE id=?',(code,cid))
                 if isinstance(exc,SupplierUpstreamError):
                     if upstream_retries>=2 or attempt+1>=attempt_limit:raise AIUnavailable(code) from None

@@ -36,6 +36,13 @@ class BudgetResumeTests(UpstreamTests):
         result=resume_call(adapter,'editor','main',{},self.now,'JSON')
         self.assertEqual(result,resume_call(adapter,'editor','main',{},self.now,'JSON'))
         self.assertEqual(len(calls),2)
+    def test_internal_gate_error_keeps_specific_code(self):
+        def blocked(*args):raise AIUnavailable('cloud_ai_disabled')
+        adapter=ResponsesAdapter(self.app,transport=blocked)
+        with self.assertRaisesRegex(AIUnavailable,'cloud_ai_disabled'):
+            adapter.call('editor','main',{},self.now,'JSON')
+        row=self.app.db.execute('SELECT error_code FROM ai_calls ORDER BY at DESC LIMIT 1').fetchone()
+        self.assertEqual(row['error_code'],'cloud_ai_disabled')
     def test_review_edits_preserve_original_assets_and_evidence(self):
         from live_ai_dry_run import apply_verified_review_edits
         import copy
