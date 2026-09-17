@@ -13,7 +13,7 @@ await assert.rejects(authenticate(new Request('https://test/'),{}),/integration_
 await assert.rejects(authenticate(new Request('https://test/'),env),/login_required/);count++;
 assert.equal((await authenticate(await request(),env,certs)).sub,'user-1');count++;
 for(const x of [{aud:['wrong']},{exp:0},{iss:'https://evil.test'},{email:'attacker@example.test'}]){await assert.rejects(authenticate(await request(x),env,certs),/identity_rejected/);count++}
-const c={version:1,paused:true,ai_enabled:false,publishing_disabled:true,receipts:[]},body={action:'resume',confirmed:true,request_id:'unit-request-0000001'},actor={sub:'user-1'};
+const c={version:1,paused:true,ai_enabled:false,autonomous_operation:false,publishing_disabled:true,receipts:[]},body={action:'resume',confirmed:true,request_id:'unit-request-0000001'},actor={sub:'user-1'};
 const n=change(c,body,actor);assert.equal(n.value.paused,false);assert.equal(n.value.publishing_disabled,true);assert.equal(n.value.receipts.length,1);count++;
 assert.equal(change(n.value,body,actor).reused,true);count++;
 assert.throws(()=>change(c,{...body,action:'publish'},actor),/invalid_control/);count++;
@@ -24,6 +24,10 @@ const imported=change({...c,changed_at:null},{action:'import_url',confirmed:true
 assert.equal(imported.value.receipts[0].source_host,'studio.example');
 assert.equal('project_url' in imported.value.receipts[0],false);count++;
 assert.equal(imported.value.pending_import.project_url,'https://studio.example/projects/one');count++;
+const autonomous=change({...c,changed_at:null},{action:'autonomous_on',confirmed:true,request_id:'unit-autonomy-000001'},actor);
+assert.equal(autonomous.value.autonomous_operation,true);assert.equal(autonomous.value.paused,false);assert.equal(autonomous.value.ai_enabled,false);count++;
+const stopped=change({...autonomous.value,changed_at:null,weekly_gate:{run_id:'one'}},{action:'autonomous_off',confirmed:true,request_id:'unit-autonomy-000002'},actor);
+assert.equal(stopped.value.autonomous_operation,false);assert.equal(stopped.value.paused,true);assert.equal(stopped.value.ai_enabled,false);assert.equal('weekly_gate' in stopped.value,false);count++;
 assert.throws(()=>change(c,{action:'import_url',confirmed:true,request_id:'unit-import-00000002',project_url:'http://studio.example/project'},actor),/invalid_project_url/);count++;
 assert.equal(imageType(Uint8Array.from([0xff,0xd8,0xff])),'image/jpeg');count++;
 assert.equal(imageType(Uint8Array.from([0x89,0x50,0x4e,0x47])),'image/png');count++;

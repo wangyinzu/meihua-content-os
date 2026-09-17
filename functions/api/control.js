@@ -12,5 +12,6 @@ export async function onRequestPost({request,env}){try{
  // record because repository-dispatch payloads are not reliable on every proxy.
  if(body.action==='import_url')await github(env,'dispatches',{method:'POST',body:JSON.stringify({event_type:'content_os_url_import'})});
  if(body.action==='swap_weekly')await github(env,'dispatches',{method:'POST',body:JSON.stringify({event_type:'content_os_weekly_swap'})});
- return reply({ok:true,message:body.action==='import_url'?'项目链接已进入云端验证队列。':body.action==='swap_weekly'?'主稿与备选切换已进入云端队列，不会重新生成内容。':'云端闸门已保存；不会自动启动或重跑任务。'});
+ const messages={import_url:'项目链接已进入云端验证队列。',swap_weekly:'主稿与备选切换已进入云端队列，不会重新生成内容。',autonomous_on:'长期自动运营已开启；系统将在下一个既定窗口安全创建或恢复周任务。',autonomous_off:'长期自动运营已关闭；当前任务将在安全检查点暂停。'};
+ return reply({ok:true,message:messages[body.action]||'云端闸门已保存；不会自动启动或重跑任务。'});
  }catch(e){return failure(e)}}

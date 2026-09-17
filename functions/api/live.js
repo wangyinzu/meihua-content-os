@@ -11,7 +11,8 @@ export async function onRequestGet({request,env}){try{
  const [view,control,runs]=await Promise.all([file(env,'cockpit-view.json'),file(env,'control-plane.json'),github(env,'actions/runs?per_page=10')]);
  const c=validateControl(control.value),state=attachAssetRoutes(view.value);
  state.origin={...state.origin,writable:true,kind:'cloud_live',label:'云端最新持久化记录',checked_at:new Date().toISOString()};
- state.paused=c.paused;state.controls={...state.controls,ai_enabled:c.ai_enabled,publishing_disabled:true};
+ state.paused=c.paused;state.controls={...state.controls,ai_enabled:c.ai_enabled,autonomous_operation:c.autonomous_operation,publishing_disabled:true};
+ state.autonomous_operation={enabled:c.autonomous_operation,changed_at:c.changed_at||null,next_schedule:'每周四 09:00（Asia/Shanghai）补库；周五至周日 09:00 续跑生产'};
  state.control_version=control.sha;state.integration_ready=true;
  state.cloud_runs=runs.workflow_runs.filter(r=>r.name!=='Control Center read projection').map(r=>({id:r.id,name:r.name,status:r.status,conclusion:r.conclusion,started_at:r.run_started_at,updated_at:r.updated_at,url:r.html_url}));
  const running=state.cloud_runs.find(r=>r.status==='in_progress');
