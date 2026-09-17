@@ -58,7 +58,7 @@ def public_cycle(root):
         from image_policy import migrate,assess
         changed=migrate(child)
         child.config.update(ai_enabled=True,publishing_disabled=True,autonomy='human_approval',public_source_test_mode=True,
-                            public_collection={'enabled':True,'sources':['https://jumaarchitects.be/en/projects','https://www.archdaily.com','https://www.dezeen.com/architecture/','https://www.designboom.com/architecture/','https://www.architizer.com/projects/','https://divisare.com/projects','https://www.archinect.com/projects','https://worldarchitecture.org/architecture-projects','https://www.e-architect.com/projects','https://www.metalocus.es/en/projects'],
+                            public_collection={'enabled':True,'sources':['https://jumaarchitects.be/en/projects','https://www.archdaily.com','https://www.dezeen.com/architecture/','https://www.designboom.com/architecture/','https://architizer.com/projects/','https://divisare.com/villas','https://divisare.com/houses','https://archinect.com/projects','https://worldarchitecture.org/architecture-projects','https://www.e-architect.com/projects','https://www.metalocus.es/en'],
                                                'pages_per_source':4,'projects_per_run':1,'images_per_project':16})
         child.config_path.write_text(json.dumps(child.config),encoding='utf-8')
         # Mock visual context may cover the whole candidate pool; real-AI limits unchanged.
@@ -134,6 +134,7 @@ def execute(root):
         with open(summary,'a',encoding='utf-8') as out:
             out.write('\n## V1 architecture cloud acceptance\n\nPublic inventory selected candidate: '+str(public.get('selected_project') or 'needs_assets')+'; reviews: '+str(public['reviews'])+'\n\nDurable write/read + restore: PASS. Mock isolation: PASS. Real AI/publishing: OFF.\n\n')
             out.write('Downloaded images: '+str(public['pixels'])+'\n\nData commit: '+commit+'\n')
+            out.write('\nDiscovered project links: '+str(public['collection'].get('discovered_projects',0))+'; attempted new candidates: '+str(public['collection'].get('new_candidates_attempted',0))+'\n\nSource stats: '+json.dumps(public['collection'].get('source_stats',{}),ensure_ascii=False)+'\n')
     return report
 
 

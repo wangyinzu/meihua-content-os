@@ -20,9 +20,9 @@ from fixtures import dhash
 AGENT = 'MeihuaContentOS-Research/1.0'
 DEFAULT = {'enabled': False, 'sources': ['https://jumaarchitects.be/en/projects', 'https://www.archdaily.com',
            'https://www.dezeen.com/architecture/', 'https://www.designboom.com/architecture/',
-           'https://www.architizer.com/projects/', 'https://divisare.com/projects',
-           'https://www.archinect.com/projects', 'https://worldarchitecture.org/architecture-projects',
-           'https://www.e-architect.com/projects', 'https://www.metalocus.es/en/projects'],
+           'https://architizer.com/projects/', 'https://divisare.com/villas', 'https://divisare.com/houses',
+           'https://archinect.com/projects', 'https://worldarchitecture.org/architecture-projects',
+           'https://www.e-architect.com/projects', 'https://www.metalocus.es/en'],
            'projects_per_run': 2, 'pages_per_source': 4, 'images_per_project': 16,
            'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
 
@@ -69,8 +69,37 @@ class JumaSourceAdapter(HTMLSourceAdapter):
         return page
 
 
+class EArchitectSourceAdapter(HTMLSourceAdapter):
+    def discover(self,client,url,limit):
+        final,kind,raw=client.get(url)
+        if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
+        page=Page(final,raw.decode('utf-8','replace'));host=urlsplit(final).netloc;links=[]
+        excluded={'architecture-news','world-buildings','architects','architecture-competitions','architecture-events',
+                  'architecture-walking-tours','architectural-products','articles','contact','projects'}
+        for link in page.links:
+            u=urlsplit(link);parts=[p for p in u.path.strip('/').split('/') if p]
+            if u.scheme=='https' and u.netloc==host and len(parts)==2 and parts[0] not in excluded:
+                c=canonical(link)
+                if c not in links:links.append(c)
+        return links[:limit]
+
+
+class MetalocusSourceAdapter(HTMLSourceAdapter):
+    def discover(self,client,url,limit):
+        final,kind,raw=client.get(url)
+        if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
+        page=Page(final,raw.decode('utf-8','replace'));host=urlsplit(final).netloc;links=[]
+        for link in page.links:
+            u=urlsplit(link)
+            if u.scheme=='https' and u.netloc==host and re.search(r'/en/news/[^/]+',u.path):
+                c=canonical(link)
+                if c not in links:links.append(c)
+        return links[:limit]
+
+
 SOURCE_ADAPTERS = {'generic': HTMLSourceAdapter(), 'jumaarchitects.be': JumaSourceAdapter(),
-                   'www.archdaily.com': HTMLSourceAdapter(), 'www.dezeen.com': HTMLSourceAdapter()}
+                   'www.archdaily.com': HTMLSourceAdapter(), 'www.dezeen.com': HTMLSourceAdapter(),
+                   'www.e-architect.com': EArchitectSourceAdapter(), 'www.metalocus.es': MetalocusSourceAdapter()}
 
 
 def source_adapter(url):return SOURCE_ADAPTERS.get(urlsplit(url).hostname,SOURCE_ADAPTERS['generic'])
@@ -149,13 +178,14 @@ class PublicClient:
 class Page(HTMLParser):
     def __init__(self,url,html):
         super().__init__(convert_charrefs=True)
-        self.url=url;self.links=[];self.images=[];self.title=[];self.h1=[];self.capture=None;self.text=[]
+        self.url=url;self.links=[];self.images=[];self.title=[];self.h1=[];self.capture=None;self.text=[];self.next_pages=[]
         self.feed(html)
     def handle_starttag(self,tag,attrs):
         a=dict(attrs)
         if tag in ('title','h1'):self.capture=tag
         if tag=='a' and a.get('href'):
             link=urljoin(self.url,a['href']);self.links.append(link)
+            if a.get('rel') and 'next' in a.get('rel','').lower():self.next_pages.append(link)
             if re.search(r'\.(jpg|jpeg|png|webp)$',urlsplit(link).path,re.I):self.images.append(link)
         if tag in ('img','source'):
             for k in ('src','data-src','data-original','data-lazy-src'):
@@ -179,19 +209,45 @@ def canonical(url):
     u=urlsplit(url);return urlunsplit((u.scheme,u.netloc,u.path.rstrip('/'),'',''))
 
 
+GENERIC_INDEX_NAMES={'project','projects','work','works','architecture','architectures','portfolio','portfolios','all','index','archive'}
+
+def _project_link(link,host):
+    u=urlsplit(link);parts=[p for p in u.path.lower().split('/') if p]
+    if u.scheme!='https' or u.netloc!=host or not parts or '/filter/' in u.path:return False
+    if re.search(r'/20\d\d/\d\d/(?:\d\d/)?[^/]+/?$',u.path):return True
+    markers={'project','projects','work','works','architecture','portfolio','buildings','building'}
+    for marker in markers:
+        if marker in parts:
+            tail=parts[parts.index(marker)+1:]
+            if tail and tail[-1] not in GENERIC_INDEX_NAMES and not tail[-1].isdigit():return True
+    return bool(re.search(r'/\d{6,}/',u.path))
+
+def _index_link(link,host):
+    u=urlsplit(link);path=u.path.lower()
+    if u.scheme!='https' or u.netloc!=host:return False
+    return bool(re.search(r'/(?:projects?|works?|architecture|portfolio|category|page)(?:/|$)',path) or
+                re.search(r'(?:^|[?&])(?:page|paged)=\d+',u.query))
+
 def discover(client,url,limit):
-    final,kind,raw=client.get(url)
-    if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
-    page=Page(final,raw.decode('utf-8','replace'))
-    links=[]
-    for link in page.links:
-        u=urlsplit(link)
-        if u.netloc!=urlsplit(final).netloc or '/filter/' in u.path:continue
-        if re.search(r'/(projects?|works?)/[^/]+/?$|/\d{6,}/|/20\d\d/\d\d/\d\d/',u.path):
-            c=canonical(link)
-            if c not in links:links.append(c)
-    if not links and page.images:links=[canonical(final)]
-    return links[:limit]
+    """Bounded same-origin crawl of project indexes, categories and pagination."""
+    queue=[url];visited=set();projects=[];host=urlsplit(url).netloc
+    while queue and len(visited)<4 and len(projects)<limit:
+        current=queue.pop(0);key=urlunsplit((*urlsplit(current)[:3],urlsplit(current).query,''))
+        if key in visited:continue
+        visited.add(key)
+        final,kind,raw=client.get(current)
+        if kind not in ('text/html','application/xhtml+xml'):continue
+        page=Page(final,raw.decode('utf-8','replace'))
+        for link in page.links:
+            if _project_link(link,host):
+                c=canonical(link)
+                if c not in projects:projects.append(c)
+            elif _index_link(link,host) and link not in queue and len(queue)<12:
+                queue.append(link)
+        for link in page.next_pages:
+            if urlsplit(link).netloc==host and link not in queue:queue.append(link)
+        if not projects and page.images and current==url:projects.append(canonical(final))
+    return projects[:limit]
 
 
 def ingest(app,client,url,config):
@@ -298,38 +354,44 @@ def collect(app,client=None,force=False):
     config['pages_per_source']=max(4,config['pages_per_source'])
     config['replenish']=True
     if not config['enabled']:return {'status':'disabled'}
-    today=utcnow()[:10]
     checkpoint=json.loads(checkpoint_path(app).read_text(encoding='utf-8')) if checkpoint_path(app).exists() else {'processed':[],'batches':0}
     processed=set(checkpoint.get('processed',[]))
-    if not force and app.setting('public_collection_day')==today:return {'status':'already_attempted','inventory':inventory_status(app)}
-    with app.db:app.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('public_collection_day',dump(today)))
     client=client or PublicClient(min(60,config['daily_download_mb'])*1024**2)
-    results=[];imported=0
+    results=[];imported=0;discovered=0;source_stats={}
     inventory=sum(bool(p['data'].get('public_collection')) for p in app.rows('projects'))
     if inventory>=min(30,config['max_inventory_projects']):return {'status':'inventory_limit'}
-    for source in config['sources'][:6]:
+    for source in config['sources']:
+        stat=source_stats.setdefault(urlsplit(source).netloc,{'discovered':0,'attempted':0,'qualified':0,'skipped':0})
         try:
-            for url in source_adapter(source).discover(client,source,min(4,config['pages_per_source'])):
+            found=source_adapter(source).discover(client,source,max(12,config['pages_per_source']*3))
+            stat['discovered']+=len(found);discovered+=len(found)
+            for url in found:
                 if canonical(url) in processed:continue
                 processed.add(canonical(url))
                 if imported>=min(4,config['projects_per_run']):break
                 try:
+                    stat['attempted']+=1
                     result=ingest(app,client,url,config);results.append(result)
                     if result.get('project_id'):
                         from image_policy import assess
                         check=assess(app,[a for a in app.rows('assets') if a['project_id']==result['project_id']],result['project_id'])
                         result['image_check']=check
                         result['candidate_state']='pending_semantic_review' if check['effective_count']>=9 else 'rejected_insufficient_images'
+                        stat['qualified']+=int(check['effective_count']>=9)
                         imported+=int(check['effective_count']>=9)
                     # Insufficient projects do not consume the successful-candidate quota.
-                except Exception as e:results.append({'source':url,'status':'skipped','reason':type(e).__name__})
-        except Exception as e:results.append({'source':source,'status':'skipped','reason':type(e).__name__})
+                except Exception as e:
+                    stat['skipped']+=1;results.append({'source':url,'status':'skipped','reason':type(e).__name__})
+        except Exception as e:
+            stat['skipped']+=1;results.append({'source':source,'status':'skipped','reason':type(e).__name__})
         if imported>=min(4,config['projects_per_run']):break
     checkpoint['processed']=sorted(processed)
     checkpoint['batches']=int(checkpoint.get('batches',0))+1
     checkpoint['last_batch_at']=utcnow(); checkpoint['last_results']=len(results)
     checkpoint_path(app).write_text(json.dumps(checkpoint,ensure_ascii=False,indent=2),encoding='utf-8')
-    report={'status':'completed','environment':app.environment,'results':results,'network_bytes':client.bytes,'real_publication_allowed':False,'inventory':inventory_status(app),'batch':checkpoint['batches']}
+    report={'status':'completed','environment':app.environment,'results':results,'network_bytes':client.bytes,'real_publication_allowed':False,
+            'inventory':inventory_status(app),'batch':checkpoint['batches'],'discovered_projects':discovered,
+            'new_candidates_attempted':sum(s['attempted'] for s in source_stats.values()),'source_stats':source_stats}
     (app.root/'public_collection_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     with app.db:app.event('public_collection_cycle',report)
     return report

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
 from fixtures import init_mock
-from public_assets import DEFAULT,Page,discover,ingest,public_url
+from public_assets import DEFAULT,Page,discover,ingest,public_url,source_adapter
 from content_os import dump
 from ai_decision import context,run
 
@@ -62,6 +62,24 @@ class PublicAssetTests(unittest.TestCase):
         cid=self.app.generate(result['project_id'])
         self.assertIsNone(cid)  # Flat single image cannot enter content production.
         self.assertNotIn(result['project_id'],[p['id'] for p in context(self.app)['eligible_projects']])
+    def test_discovery_follows_project_index_pagination(self):
+        class Client:
+            def get(self,url,limit=0):
+                if url.endswith('/page/2'):
+                    return url,'text/html',b'<a href="/projects/second-house">Second</a>'
+                return url,'text/html',b'<a href="/projects/first-house">First</a><a rel="next" href="/projects/page/2">Next</a>'
+        self.assertEqual(discover(Client(),'https://example.com/projects',10),[
+            'https://example.com/projects/first-house','https://example.com/projects/second-house'])
+    def test_site_adapters_recognize_project_routes(self):
+        class Client:
+            def get(self,url,limit=0):
+                if 'e-architect' in url:
+                    return url,'text/html',b'<a href="/london/sample-building">Project</a><a href="/architecture-news">News</a>'
+                return url,'text/html',b'<a href="/en/news/sample-building">Project</a><a href="/en">Index</a>'
+        self.assertEqual(source_adapter('https://www.e-architect.com/projects').discover(Client(),'https://www.e-architect.com/projects',5),
+                         ['https://www.e-architect.com/london/sample-building'])
+        self.assertEqual(source_adapter('https://www.metalocus.es/en').discover(Client(),'https://www.metalocus.es/en',5),
+                         ['https://www.metalocus.es/en/news/sample-building'])
     def test_mock_ai_runs_without_key(self):
         result=run(self.app)
         self.assertEqual(result['state'],'completed')
