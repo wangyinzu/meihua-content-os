@@ -1,0 +1,42 @@
+import unittest
+from unittest.mock import patch
+
+from six_project_production import durable_candidates,prepare_existing
+
+
+class FakeDB:
+    def __enter__(self):return self
+    def __exit__(self,*args):return False
+    def execute(self,*args):return None
+
+
+class FakeApp:
+    def __init__(self,assets):
+        self.assets=assets;self.db=FakeDB()
+    def rows(self,table):
+        if table=='projects':return [{'id':'qualified'},{'id':'short'}]
+        return self.assets
+
+
+class SixProjectProductionTests(unittest.TestCase):
+    def test_durable_candidates_do_not_depend_on_short_term_cache(self):
+        assets=[]
+        for project,count in (('qualified',9),('short',8)):
+            assets += [{'id':f'{project}-{i}','project_id':project,
+                        'data':{'durable_store':'private_github_release_v1','path':f'media/{project}-{i}.jpg'}}
+                       for i in range(count)]
+        self.assertEqual(durable_candidates(FakeApp(assets)),['qualified'])
+
+    def test_existing_project_restores_before_nine_image_assessment(self):
+        assets=[{'id':f'a{i}','project_id':'villa','data':{'durable_store':'private_github_release_v1'}} for i in range(9)]
+        app=FakeApp(assets);order=[]
+        def restore(*args,**kwargs):order.append('restore')
+        def assess(*args,**kwargs):
+            order.append('assess');return {'accepted_ids':[a['id'] for a in assets]}
+        with patch('six_project_production.restore_missing',restore), patch('six_project_production.assess',assess), patch('cloud_v1.hydrate',lambda *args:order.append('hydrate')):
+            accepted=prepare_existing(app,'villa')
+        self.assertEqual(order[:2],['restore','assess'])
+        self.assertEqual(len(accepted),9)
+
+
+if __name__=='__main__':unittest.main()

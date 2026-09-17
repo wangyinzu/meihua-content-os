@@ -25,7 +25,7 @@ jobs:
         run: |
           cp -r runtime/media media
           cp -r runtime/rules rules
-          python -m unittest test_ai_guardrails test_budget_resume test_image_policy test_content_os test_cloud
+          python -m unittest test_ai_guardrails test_budget_resume test_image_policy test_content_os test_cloud test_six_project_production
       - name: Continue only missing production stages
         env:
           AI_PROVIDER: openai_compatible

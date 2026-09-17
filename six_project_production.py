@@ -15,10 +15,21 @@ from fixtures import init_mock
 
 CAPS={'daily_cost':42,'weekly_cost':63,'dry_run_total_cost':63}
 
+def durable_candidates(app):
+    qualified=[]
+    for project in app.rows('projects'):
+        assets=[a for a in app.rows('assets') if a['project_id']==project['id']
+                and not a['data'].get('editorial_exclusion')
+                and a['data'].get('durable_store')]
+        if len(assets)>=9:qualified.append(project['id'])
+    return qualified
+
 def transfer(public,app,pid):
     project=next(p for p in public.rows('projects') if p['id']==pid)
-    accepted=assess(public,[a for a in public.rows('assets') if a['project_id']==pid],pid)['accepted_ids']
-    accepted=set(accepted[:10]);restore_missing(public,asset_ids=accepted)
+    rows=[a for a in public.rows('assets') if a['project_id']==pid]
+    restore_missing(public,asset_ids={a['id'] for a in rows if a['data'].get('durable_store')})
+    accepted=set(assess(public,rows,pid)['accepted_ids'][:10])
+    if len(accepted)<9:raise AIUnavailable('restored_candidate_requires_nine_assets')
     pdata=dict(project['data'],test_only=False,ai_processing_allowed=True,template=None)
     facts=[f for f in public.rows('facts') if f['project_id']==pid and f['data'].get('verified')]
     observations=[{'fact_id':f['id'],'text':f['data']['value']} for f in facts if isinstance(f['data'].get('value'),str)][:4]
@@ -40,7 +51,9 @@ def transfer(public,app,pid):
 
 def prepare_existing(app,pid):
     rows=[a for a in app.rows('assets') if a['project_id']==pid and not a['data'].get('editorial_exclusion')]
+    restore_missing(app,asset_ids={a['id'] for a in rows if a['data'].get('durable_store')})
     accepted=set(assess(app,rows,pid)['accepted_ids'][:10])
+    if len(accepted)<9:raise AIUnavailable('restored_candidate_requires_nine_assets')
     from cloud_v1 import hydrate
     hydrate(app,accepted)
     with app.db:
@@ -82,10 +95,7 @@ def execute(root):
     root=Path(root);public=init_mock(root/'public_test',base=root,count=0);app=PreparationRuntime(root/'live_ai');report={'publishing_disabled':True,'results':[]}
     try:
         schema(app);migrate(app);cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8'));cfg.update(CAPS);(app.root/'ai_config.json').write_text(dump(cfg),encoding='utf-8')
-        strict=[]
-        for p in public.rows('projects'):
-            check=assess(public,[a for a in public.rows('assets') if a['project_id']==p['id']],p['id'])
-            if check['effective_count']>=9 and any(a['data'].get('durable_store') for a in public.rows('assets') if a['project_id']==p['id']):strict.append(p['id'])
+        strict=durable_candidates(public)
         villa=next(p['id'] for p in app.rows('projects') if p['data'].get('name','').lower()=='villa ha')
         prepare_existing(app,villa)
         for pid in strict[:5]:transfer(public,app,pid)
