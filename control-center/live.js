@@ -8,7 +8,7 @@ async function loadCloud(){
   const state=await r.json();
   if(!state.integration_ready||!state.origin)throw Error();
   if(!publicAssets.size)for(const p of data?.projects||[])for(const a of p.assets)publicAssets.set(a.id,a);
-  for(const p of state.projects)for(const a of p.assets){const old=publicAssets.get(a.id);if(old?.public_image){a.public_image=old.public_image;a.original_image=old.original_image;a.available=true}}
+  for(const p of state.projects)for(const a of p.assets){const old=publicAssets.get(a.id);const publicImage=a.public_image||old?.public_image;if(publicImage){a.public_image=publicImage;a.original_image=a.original_image||old?.original_image;a.available=true}}
   data=state;source='cloud';cloudActive=true;render();return true;
  }catch{cloudActive=false;document.body.dataset.cloudState='degraded';return false}
 }
