@@ -1,0 +1,22 @@
+name: Regression tests only
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  daily-weekly-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Daily regression
+        run: python -m unittest test_public_assets test_learning test_content_os test_runtime test_maintenance test_ai test_cloud
+      - name: Weekly regression
+        run: python -m unittest test_weekly_automation test_ai_guardrails test_image_policy test_six_project_production
