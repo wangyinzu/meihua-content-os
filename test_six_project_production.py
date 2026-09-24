@@ -12,10 +12,13 @@ class FakeDB:
 
 class FakeApp:
     def __init__(self,assets):
-        self.assets=assets;self.db=FakeDB()
+        self.assets=assets;self.db=FakeDB();self.root=__import__('pathlib').Path('.')
     def rows(self,table):
-        if table=='projects':return [{'id':'qualified'},{'id':'short'}]
+        if table=='projects':return [{'id':'qualified','data':{'source':'https://example.com/q'}},{'id':'short','data':{'source':'https://example.com/s'}}]
+        if table=='facts':return [{'id':'f','project_id':'qualified','data':{'verified':True,'source':'https://example.com/q'}},{'id':'s','project_id':'short','data':{'verified':True,'source':'https://example.com/s'}}]
         return self.assets
+    def setting(self,key):return {}
+    def publish_rights_status(self,pid,platform):return {'status':'rights_pending'}
 
 
 class SixProjectProductionTests(unittest.TestCase):
@@ -53,6 +56,7 @@ class SixProjectProductionTests(unittest.TestCase):
             def generate(self,pid):return 'MH-P'
             def latest(self,cid,platform):return {'data':{'rule_version':'v1'}}
             def review(self,*args,**kwargs):return {'status':'blocked'}
+            def publish_rights_status(self,*args):return {'status':'rights_pending'}
         candidate=production_candidate(CandidateApp(),'p')
         self.assertEqual(len(candidate['assets']),9)
         self.assertEqual(candidate['review'],{'douyin':'blocked','xiaohongshu':'blocked'})

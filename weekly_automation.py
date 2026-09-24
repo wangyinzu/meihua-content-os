@@ -12,7 +12,7 @@ from durable_assets import GitHubReleaseStore,sync_qualified
 from six_project_production import durable_candidates,transfer,produce
 
 TZ=ZoneInfo('Asia/Shanghai')
-TERMINAL=('needs_approval','ready_to_publish')
+TERMINAL=('needs_approval','ready_to_publish','rights_pending','production_complete')
 SUPPLY_WEEKDAY=3  # Thursday, datetime.weekday()
 PRODUCTION_WEEKDAYS={4,5,6}  # Friday through Sunday
 
@@ -84,7 +84,7 @@ def supply(root,now=None,force=False):
 def refresh(app,plan_id,error=None):
     rows=app.db.execute('SELECT status FROM weekly_slots WHERE plan_id=?',(plan_id,)).fetchall()
     complete=sum(r['status'] in TERMINAL for r in rows);failed=sum(r['status'] in ('recoverable','failed') for r in rows)
-    state='needs_approval' if complete==14 else 'recoverable' if failed else 'producing'
+    state='production_complete' if complete==14 else 'recoverable' if failed else 'producing'
     app.db.execute('UPDATE weekly_plans SET state=?,completed=?,failed=?,updated_at=?,error=? WHERE id=?',(state,complete,failed,utcnow(),error,plan_id))
     return state,complete,failed
 

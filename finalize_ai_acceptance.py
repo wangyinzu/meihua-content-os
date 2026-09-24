@@ -28,7 +28,7 @@ def execute(root):
         reviews={}
         for platform in ('douyin','xiaohongshu'):
             reviews[platform]=json.loads(app.db.execute('SELECT data FROM reviews WHERE content_id=? AND platform=? ORDER BY id DESC LIMIT 1',('MH-VILLA-DR',platform)).fetchone()[0])
-            assert reviews[platform]['status']=='needs_approval'
+            assert reviews[platform]['status'] in ('rights_pending','needs_approval')
             assert reviews[platform]['publication_allowed'] is False
         calls=[dict(r) for r in app.db.execute('SELECT * FROM ai_calls')]
         assert len(calls)==11
@@ -38,7 +38,7 @@ def execute(root):
         with app.db:app.event('budget_scope_correction',{'source_run':'35084353949','prior_config':prior,'corrected_config':config,
             'explanation':'Only cumulative cap was authorized; restore day/week caps. Review completed before cancellation. All eleven calls retained.',
             'new_ai_calls':0,'publishing_enabled':False})
-        report={'status':'needs_approval','reviews':reviews,'decision_id':'6f16b25728ebbaa8193aa4853282dfc6a773ef2acc6d8aac4a2e938d107f57be',
+        report={'status':'production_complete','reviews':reviews,'decision_id':'6f16b25728ebbaa8193aa4853282dfc6a773ef2acc6d8aac4a2e938d107f57be',
             'new_ai_calls':0,'total_recorded_calls':len(calls),'new_call_guard':blocked,
             'budget_config':{'dry_run_total_cost':20,'daily_cost':10,'weekly_cost':10},
             'real_publishing_enabled':False,'publish_jobs':0,

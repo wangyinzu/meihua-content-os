@@ -29,8 +29,11 @@ class RuntimeTests(unittest.TestCase):
     def state(self,j):return self.app.db.execute('SELECT state FROM publish_jobs WHERE id=?',(j,)).fetchone()[0]
     def test_real_project_stays_blocked_inside_mock(self):
         cid=self.app.generate('villa-dr')
-        self.assertEqual(self.app.review(cid,'douyin')['status'],'blocked_rights')
+        review=self.app.review(cid,'douyin')
+        self.assertEqual(review['rights_status'],'rights_pending')
+        self.assertEqual(review['status'],'blocked')
         with self.assertRaises(ValueError):self.app.approve(cid,'douyin','MOCK_TEST')
+        self.assertEqual(self.app.review(cid,'douyin')['rights_status'],'rights_pending')
         self.assertTrue(all(x['data']['status']=='unknown' for x in self.app.rows('licenses') if x['project_id']=='villa-dr'))
     def test_mock_never_becomes_real_ready(self):
         cid=self.app.generate('mock-01');r=self.app.approve(cid,'douyin','MOCK_TEST')
@@ -39,7 +42,20 @@ class RuntimeTests(unittest.TestCase):
     def test_fixture_cannot_enter_production(self):
         self.app.environment='production'
         cid=self.app.generate('mock-01')
-        self.assertEqual(self.app.review(cid,'douyin')['status'],'blocked_rights')
+        review=self.app.review(cid,'douyin')
+        self.assertEqual(review['status'],'blocked')
+        self.assertEqual(review['rights_status'],'rights_pending')
+
+    def test_preparation_runtime_completes_internal_review_without_clearing_rights(self):
+        from live_ai_dry_run import PreparationRuntime
+        cid=self.app.generate('mock-01');self.app.close()
+        self.app=PreparationRuntime(self.root)
+        review=self.app.review(cid,'douyin',persist=False)
+        self.assertEqual(review['rights_status'],'rights_pending')
+        self.assertEqual(review['status'],'rights_pending')
+        self.assertEqual(review['internal_production_status'],'complete')
+        self.assertFalse(review['publication_allowed'])
+        with self.assertRaises(ValueError):self.app.begin_manual(cid,'douyin')
     def test_official_adapter_is_explicitly_unimplemented(self):
         a=OfficialAdapter('douyin')
         self.assertEqual(a.capabilities()['status'],'pending_integration')

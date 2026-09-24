@@ -129,7 +129,7 @@ def execute(root):
         decision=save_decision(app,'daily',data,result,calls,now)
         for pl,draft in result['platforms'].items():app.add_revision(cid,pl,draft)
         report.update(decision_id=decision,decision=result,review={pl:app.review(cid,pl) for pl in ('douyin','xiaohongshu')},preview=result['platforms'],call_ids=calls)
-        report['status']='needs_approval' if all(r['status']=='needs_approval' for r in report['review'].values()) else 'blocked'
+        report['status']='production_complete' if all(r['status'] in ('rights_pending','production_complete','needs_approval') for r in report['review'].values()) else 'blocked'
         assert app.db.execute('SELECT COUNT(*) FROM publish_jobs').fetchone()[0]==0
     except Exception as e:
         report['error']=sanitize(str(e)) if isinstance(e,(AIUnavailable,ValueError,StopIteration)) else type(e).__name__
@@ -161,6 +161,6 @@ def main():
         finally:app.close()
         GitHubBranchStore().save(export_state(Path('runtime')))
     print(json.dumps({'status':report['status'],'error':report.get('error'),'new_requests':len(captures)},ensure_ascii=False))
-    if report['status']!='needs_approval':raise SystemExit(2)
+    if report['status'] not in ('production_complete','needs_approval'):raise SystemExit(2)
 
 if __name__=='__main__':main()

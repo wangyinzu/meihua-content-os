@@ -10,20 +10,38 @@ def gh(path,*args):
 
 def public_inventory(raw):
  tables={t['name']:t['rows'] for t in raw['state'].get('public_mock',{}).get('tables',[])}
+ live={t['name']:t['rows'] for t in raw['state'].get('live_ai',{}).get('tables',[])}
+ live_projects={r['id']:json.loads(r['data']) for r in live.get('projects',[])}
+ live_assets={};live_licenses={}
+ for r in live.get('assets',[]):live_assets.setdefault(r['project_id'],[]).append({'id':r['id'],'project_id':r['project_id'],'data':json.loads(r['data'])})
+ for r in live.get('licenses',[]):live_licenses.setdefault(r['project_id'],[]).append({'id':r['id'],'project_id':r['project_id'],'data':json.loads(r['data'])})
+ from rights_policy import clearance
+ settings={r['key']:json.loads(r['value']) for r in tables.get('settings',[]) if r.get('key') and r.get('value')}
+ restrictions=settings.get('source_restrictions') or {}
  facts={}
  for row in tables.get('facts',[]):facts.setdefault(row['project_id'],[]).append(json.loads(row['data']))
- assets={}
+ assets={};asset_data={}
  for row in tables.get('assets',[]):
   data=json.loads(row['data'])
   if data.get('durable_store')!='private_github_release_v1':continue
-  assets.setdefault(row['project_id'],[]).append({'id':row['id'],'project_id':row['project_id'],'pixels':data.get('pixels'),'excluded':None,'visual':None,'available':True,'durable_asset_id':data.get('durable_asset_id')})
+  asset_data[row['id']]=data
+  assets.setdefault(row['project_id'],[]).append({'id':row['id'],'project_id':row['project_id'],'pixels':data.get('pixels'),'excluded':data.get('editorial_exclusion'),'visual':None,'available':True,'durable_asset_id':data.get('durable_asset_id')})
  projects=[]
  for row in tables.get('projects',[]):
   durable=assets.get(row['id'],[])
-  if len(durable)<9:continue
-  data=json.loads(row['data']);source=data.get('source')
+  if len([a for a in durable if not a.get('excluded')])<9:continue
+  data=json.loads(row['data']);source=data.get('source');pid=row['id']
+  fact_rows=[f for f in facts.get(pid,[]) if f.get('verified') is True and f.get('source')]
+  if not source or not source.startswith('https://') or not fact_rows or source in restrictions:continue
+  if any(asset_data[a['id']].get('usage_restriction') in ('explicit_prohibition','paid_license_required','takedown') for a in durable if not a.get('excluded')):continue
+  project=live_projects.get(pid,data);project_assets=live_assets.get(pid) or [{'id':a['id'],'data':a} for a in durable]
+  rights_by_platform={pl:clearance(pid,pl,project,project_assets,live_licenses.get(pid,[]),live.get('publish_rights_approvals',[])) for pl in ('douyin','xiaohongshu')}
   projects.append({'id':row['id'],'name':data.get('name') or data.get('title') or row['id'],'topic':'公开素材项目','medium':data.get('medium'),'source':source,'assets':durable,
-                   'facts':[{k:f[k] for k in ('value','verified','source') if k in f} for f in facts.get(row['id'],[])]})
+                   'facts':[{k:f[k] for k in ('value','verified','source') if k in f} for f in fact_rows],
+                   'inventory_class':'production_candidate_inventory',
+                   'rights_status':'publish_cleared' if all(x['status']=='publish_cleared' for x in rights_by_platform.values()) else 'rights_pending',
+                   'rights_by_platform':{pl:x['status'] for pl,x in rights_by_platform.items()},
+                   'publishable':all(x['status']=='publish_cleared' for x in rights_by_platform.values())})
  return projects
 
 def merge_inventory(projects,inventory):
@@ -32,6 +50,8 @@ def merge_inventory(projects,inventory):
   current=by_project.get(durable['id'])
   if not current:
    projects.append(durable);by_project[durable['id']]=durable;continue
+  for key in ('inventory_class','rights_status','rights_by_platform','publishable'):
+   current[key]=durable.get(key)
   by_asset={a['id']:a for a in current.get('assets',[])}
   for stored in durable['assets']:
    asset=by_asset.get(stored['id'])
@@ -49,7 +69,9 @@ def build():
  state.pop('binding',None);state.pop('runner',None)
  inventory=public_inventory(raw)
  merge_inventory(state['projects'],inventory)
- state['inventory']={'qualified_projects':len(inventory),'level':'Healthy' if len(inventory)>=30 else ('Low' if len(inventory)>=15 else 'Critical')}
+ state['inventory']={'qualified_projects':len(inventory),'production_candidate_inventory':len(inventory),
+                     'publish_cleared_inventory':sum(p['publishable'] for p in inventory),
+                     'level':'Healthy' if len(inventory)>=30 else ('Low' if len(inventory)>=15 else 'Critical')}
  state['origin']['kind']='cloud_live';state['origin']['label']='云端持久化记录';state['origin']['writable']=False
  # Drop private execution payloads; keep presentation fields only.
  allowed='id at model task task_type state error_code input_tokens output_tokens reasoning_tokens reasoning_effort latency_ms reserved_cost actual_cost fallback attempt'.split()

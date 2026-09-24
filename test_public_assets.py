@@ -27,7 +27,7 @@ class PublicAssetTests(unittest.TestCase):
         self.assertIn('image_count',{x['code'] for x in r['hard_blocks']})
     def test_mock_flag_cannot_unlock_production(self):
         cid=self.app.generate('villa-dr');self.app.environment='production'
-        self.assertEqual(self.app.review(cid,'douyin',False)['status'],'blocked_rights')
+        self.assertEqual(self.app.review(cid,'douyin',False)['rights_status'],'rights_pending')
     def test_company_claim_stays_blocked_even_if_template_matches(self):
         cid=self.app.generate('villa-dr');d=self.app.latest(cid,'douyin')['data']
         d['body']='美华建设承建本项目。'

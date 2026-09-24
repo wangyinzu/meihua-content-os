@@ -28,14 +28,22 @@ DEFAULT = {'enabled': False, 'sources': active_source_urls()+['https://jumaarchi
            'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
 
 def inventory_status(app):
-    """Return durable supply level; only projects passing the 9-image gate count."""
+    """Separate internal production candidates from Owner-cleared publication inventory."""
     from image_policy import assess
-    qualified=0
+    candidates=[];cleared=[];restrictions=app.setting('source_restrictions') or {}
     for p in app.rows('projects'):
         assets=[a for a in app.rows('assets') if a['project_id']==p['id']]
-        if assess(app,assets,p['id']).get('effective_count',0)>=9: qualified+=1
-    level='Healthy' if qualified>=30 else ('Low' if qualified>=15 else 'Critical')
-    return {'level':level,'qualified_projects':qualified,'checked_at':utcnow()}
+        facts=[f for f in app.rows('facts') if f['project_id']==p['id'] and f['data'].get('verified') is True and f['data'].get('source')]
+        restricted=(canonical(p['data'].get('source','')) in restrictions or any(
+            a['data'].get('usage_restriction') in ('explicit_prohibition','paid_license_required','takedown') or
+            canonical(a['data'].get('source_page',a['data'].get('source_url',''))) in restrictions for a in assets))
+        if facts and not restricted and assess(app,assets,p['id']).get('effective_count',0)>=9:
+            candidates.append(p['id'])
+            if all(app.publish_rights_status(p['id'],platform)['status']=='publish_cleared' for platform in ('douyin','xiaohongshu')):cleared.append(p['id'])
+    level='Healthy' if len(candidates)>=30 else ('Low' if len(candidates)>=15 else 'Critical')
+    return {'level':level,'qualified_projects':len(candidates),'production_candidate_inventory':len(candidates),
+            'publish_cleared_inventory':len(cleared),'candidate_project_ids':candidates,
+            'publish_cleared_project_ids':cleared,'checked_at':utcnow()}
 
 def checkpoint_path(app): return app.root/'public_collection_checkpoint.json'
 

@@ -18,11 +18,19 @@ CAPS={'daily_cost':25,'weekly_cost':25,'dry_run_total_cost':25}
 
 def durable_candidates(app):
     qualified=[]
+    from public_assets import canonical
+    restrictions=app.setting('source_restrictions') or {}
     for project in app.rows('projects'):
         assets=[a for a in app.rows('assets') if a['project_id']==project['id']
-                and not a['data'].get('editorial_exclusion')
-                and a['data'].get('durable_store')]
-        if len(assets)>=9:qualified.append(project['id'])
+                and not a['data'].get('editorial_exclusion') and a['data'].get('durable_store')]
+        source=project['data'].get('source','')
+        restricted=(canonical(source) in restrictions or any(
+            a['data'].get('usage_restriction') in ('explicit_prohibition','paid_license_required','takedown') or
+            canonical(a['data'].get('source_page',a['data'].get('source_url',''))) in restrictions for a in assets))
+        facts=[f for f in app.rows('facts') if f['project_id']==project['id'] and f['data'].get('verified') is True and f['data'].get('source')]
+        # durable_store is written only for images accepted by image_policy;
+        # transfer() restores bytes and repeats the full assessment before AI.
+        if not restricted and facts and len(assets)>=9:qualified.append(project['id'])
     return qualified
 
 def transfer(public,app,pid):
@@ -75,6 +83,7 @@ def production_candidate(app,pid):
     return {'id':pid,'topic':project['data'].get('topic',project['data'].get('name',pid)),'facts':facts,
             'assets':[{'id':a['id'],'sha256':a['data']['sha256'],'type':Path(a['data']['path']).suffix} for a in assets],
             'templates':{pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')},
+            'rights_status':{pl:app.publish_rights_status(pid,pl)['status'] for pl in ('douyin','xiaohongshu')},
             'review':{pl:app.review(cid,pl,False)['status'] for pl in ('douyin','xiaohongshu')}}
 
 def produce(app,pid,now,auto_approve=True,automated=False):
@@ -83,8 +92,8 @@ def produce(app,pid,now,auto_approve=True,automated=False):
         review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
         if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
             review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
-        status='ready_to_publish' if all(x['status']=='ready_to_publish' for x in review.values()) else 'needs_approval' if all(x['status']=='needs_approval' for x in review.values()) else 'blocked'
-        return {'project_id':pid,'content_id':cid,'status':status,'review':review,'reused_ai':True}
+        status='production_complete' if all(x['status'] in ('rights_pending','production_complete','needs_approval') for x in review.values()) else 'blocked'
+        return {'project_id':pid,'content_id':cid,'status':status,'rights_status':{p:app.publish_rights_status(pid,p)['status'] for p in ('douyin','xiaohongshu')},'review':review,'reused_ai':True}
     data=context(app)
     try: candidate=production_candidate(app,pid)
     except AIUnavailable: raise
@@ -110,8 +119,8 @@ def produce(app,pid,now,auto_approve=True,automated=False):
     review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
     if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
         review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
-    status='ready_to_publish' if all(x['status']=='ready_to_publish' for x in review.values()) else 'needs_approval' if all(x['status']=='needs_approval' for x in review.values()) else 'blocked'
-    return {'project_id':pid,'content_id':cid,'status':status,'decision_id':decision,'review':review,'call_ids':calls}
+    status='production_complete' if all(x['status'] in ('rights_pending','production_complete','needs_approval') for x in review.values()) else 'blocked'
+    return {'project_id':pid,'content_id':cid,'status':status,'rights_status':{p:app.publish_rights_status(pid,p)['status'] for p in ('douyin','xiaohongshu')},'decision_id':decision,'review':review,'call_ids':calls}
 
 def execute(root):
     if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_25')!='1':raise ValueError('production_budget_authorization_required')

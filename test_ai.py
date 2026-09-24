@@ -66,7 +66,7 @@ class AITests(unittest.TestCase):
         self.assertEqual(first['state'],'completed',first)
         self.assertEqual(run(self.app,self.now)['state'],'already_attempted')
         self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM ai_decisions').fetchone()[0],1)
-        self.assertEqual(self.app.review(self.app.generate('villa-dr'),'douyin')['status'],'blocked_rights')
+        self.assertEqual(self.app.review(self.app.generate('villa-dr'),'douyin')['rights_status'],'rights_pending')
     def test_weekly_monthly_mock(self):
         self.assertEqual(run(self.app,self.now,task='weekly')['state'],'completed')
         self.assertEqual(run(self.app,self.now,task='monthly')['state'],'completed')

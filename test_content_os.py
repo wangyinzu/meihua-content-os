@@ -49,34 +49,58 @@ class WorkflowTest(unittest.TestCase):
             a=self.os.account(platform)|{'history_verified':True,'platform_rules_verified':True}
             self.os.db.execute('UPDATE accounts SET data=? WHERE platform=?',(dump(a),platform))
 
-    def test_villa_dr_blocks_rights_both_platforms(self):
+    def test_villa_dr_is_internal_candidate_but_rights_pending(self):
         for p in ('douyin','xiaohongshu'):
-            self.assertEqual(self.os.review(self.cid,p)['status'],'blocked_rights')
+            review=self.os.review(self.cid,p)
+            self.assertEqual(review['rights_status'],'rights_pending')
+            self.assertNotIn('rights',{x['code'] for x in review['hard_blocks']})
         self.assertEqual(self.os.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0],0)
 
     def test_no_watermark_is_not_permission(self):
         self.assertTrue(all(a['data']['watermark']=='none_observed' for a in self.os.rows('assets')))
-        with self.assertRaises(ValueError):self.os.approve(self.cid,'douyin','TEST')
+        self.assertEqual(self.os.review(self.cid,'douyin')['rights_status'],'rights_pending')
         with self.assertRaises(ValueError):self.os.begin_manual(self.cid,'douyin')
 
     def test_authorization_platform_scope(self):
         self.clear_fixture()
-        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'needs_approval')
-        self.assertEqual(self.os.review(self.cid,'xiaohongshu')['status'],'blocked_rights')
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'rights_pending')
+        self.assertEqual(self.os.review(self.cid,'xiaohongshu')['status'],'blocked')
 
     def test_expired_license(self):
         self.clear_fixture()
-        self.assertEqual(self.os.review(self.cid,'douyin',today=date(2100,1,1))['status'],'blocked_rights')
+        review=self.os.review(self.cid,'douyin',today=date(2100,1,1))
+        self.assertEqual(review['status'],'rights_pending')
+        self.assertEqual(review['license_evidence_status'],'not_verified')
 
     def test_missing_license_evidence(self):
         self.clear_fixture()
         (self.root/'TEST_ONLY.txt').unlink()
-        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'blocked_rights')
+        self.assertEqual(self.os.review(self.cid,'douyin')['rights_status'],'rights_pending')
+        self.assertEqual(self.os.review(self.cid,'douyin')['license_evidence_status'],'not_verified')
 
     def test_approval_required_then_ready(self):
         self.clear_fixture()
-        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'needs_approval')
-        self.assertEqual(self.os.approve(self.cid,'douyin','TEST')['status'],'ready_to_publish')
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'rights_pending')
+        self.assertEqual(self.os.approve(self.cid,'douyin','EDITOR')['status'],'rights_pending')
+        with self.assertRaises(ValueError):
+            self.os.approve_publish_rights('villa-dr','douyin','OWNER','evidence.pdf','approved rights',False)
+        self.assertEqual(self.os.approve_publish_rights('villa-dr','douyin','OWNER','evidence.pdf','approved rights',True),'publish_cleared')
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'ready_to_publish')
+        self.assertEqual(self.os.review(self.cid,'xiaohongshu')['status'],'blocked')
+
+    def test_rights_clearance_is_invalidated_by_asset_change(self):
+        self.clear_fixture();self.os.approve(self.cid,'douyin','EDITOR')
+        self.os.approve_publish_rights('villa-dr','douyin','OWNER','evidence.pdf','approved rights',True)
+        asset=next(a for a in self.os.rows('assets') if a['project_id']=='villa-dr')
+        with self.os.db:
+            d=asset['data']|{'source_url':'https://changed.example/image.jpg'}
+            self.os.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(d),asset['id']))
+        self.assertEqual(self.os.review(self.cid,'douyin')['rights_status'],'rights_pending')
+
+    def test_rights_pending_cannot_enter_manual_publish(self):
+        self.clear_fixture();self.os.approve(self.cid,'douyin','EDITOR')
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'rights_pending')
+        with self.assertRaises(ValueError):self.os.begin_manual(self.cid,'douyin')
 
     def test_revision_immutable_and_approval_invalidated(self):
         self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
@@ -91,7 +115,8 @@ class WorkflowTest(unittest.TestCase):
     def test_evidence_change_invalidates_approval(self):
         self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
         (self.root/'TEST_ONLY.txt').write_text('CHANGED TEST DOCUMENT')
-        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'needs_approval')
+        self.assertEqual(self.os.review(self.cid,'douyin')['status'],'rights_pending')
+        self.assertIn('approval',{x['code'] for x in self.os.review(self.cid,'douyin')['hard_blocks']})
 
     def test_revoked_fact_blocks(self):
         self.clear_fixture()
@@ -114,7 +139,7 @@ class WorkflowTest(unittest.TestCase):
         exported=folder/manifest['files'][0]['file']
         self.assertEqual(exported.read_bytes(),(self.root/asset['path']).read_bytes())
         self.assertEqual(hashlib.sha256(exported.read_bytes()).hexdigest(),asset['sha256'])
-        self.assertEqual(manifest['review']['status'],'blocked_rights')
+        self.assertEqual(manifest['review']['rights_status'],'rights_pending')
 
     def test_known_duplicate_blocks(self):
         self.clear_fixture()
@@ -138,6 +163,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_one_job_only_even_second_connection(self):
         self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
+        self.os.approve_publish_rights('villa-dr','douyin','OWNER','evidence.pdf','approved rights',True)
         self.os.begin_manual(self.cid,'douyin')
         other=OS(self.root)
         try:
@@ -146,12 +172,14 @@ class WorkflowTest(unittest.TestCase):
 
     def test_unknown_does_not_retry(self):
         self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
+        self.os.approve_publish_rights('villa-dr','douyin','OWNER','evidence.pdf','approved rights',True)
         j=self.os.begin_manual(self.cid,'douyin');self.os.job_status(j,'unknown')
         with self.assertRaises(ValueError):self.os.job_status(j,'submitted')
         with self.assertRaises(ValueError):self.os.begin_manual(self.cid,'douyin')
 
     def test_cannot_mark_published_without_receipt(self):
         self.clear_fixture();self.os.approve(self.cid,'douyin','TEST')
+        self.os.approve_publish_rights('villa-dr','douyin','OWNER','evidence.pdf','approved rights',True)
         j=self.os.begin_manual(self.cid,'douyin');self.os.job_status(j,'submitted')
         with self.assertRaises(ValueError):self.os.job_status(j,'published')
         self.assertEqual(self.os.db.execute('SELECT state FROM jobs WHERE id=?',(j,)).fetchone()[0],'submitted')

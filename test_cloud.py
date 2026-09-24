@@ -72,8 +72,10 @@ class CloudTests(unittest.TestCase):
         from cloud_cockpit_snapshot import public_inventory
         assets=[{'id':f'a{i}','project_id':'qualified','data':dump({'durable_store':'private_github_release_v1','pixels':[2000,1400]})} for i in range(9)]
         assets+= [{'id':f'b{i}','project_id':'short','data':dump({'durable_store':'private_github_release_v1'})} for i in range(8)]
-        raw={'state':{'public_mock':{'tables':[{'name':'projects','rows':[{'id':'qualified','data':dump({'name':'Qualified','source':'https://example.com/q'})},{'id':'short','data':dump({'name':'Short'})}]},{'name':'assets','rows':assets},{'name':'facts','rows':[]}]}}}
+        raw={'state':{'public_mock':{'tables':[{'name':'projects','rows':[{'id':'qualified','data':dump({'name':'Qualified','source':'https://example.com/q'})},{'id':'short','data':dump({'name':'Short','source':'https://example.com/s'})}]},{'name':'assets','rows':assets},{'name':'facts','rows':[{'project_id':'qualified','data':dump({'verified':True,'source':'https://example.com/q','value':'Qualified'})}] }]}}}
         result=public_inventory(raw);self.assertEqual([p['id'] for p in result],['qualified']);self.assertEqual(len(result[0]['assets']),9)
+        self.assertEqual(result[0]['inventory_class'],'production_candidate_inventory')
+        self.assertEqual(result[0]['rights_status'],'rights_pending');self.assertFalse(result[0]['publishable'])
     def test_cloud_projection_merges_durable_images_into_live_projects(self):
         from cloud_cockpit_snapshot import merge_inventory
         live=[{'id':'same','name':'Live','assets':[{'id':'a1','available':False,'visual':{'description':'kept'}}]}]

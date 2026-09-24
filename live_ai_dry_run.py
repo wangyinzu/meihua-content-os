@@ -60,12 +60,13 @@ class PreparationRuntime(Runtime):
         r=super().review(cid,platform,False,**kwargs)
         # Preparation approval is NOT publishing approval. Keep every original
         # gate visible; only publication-only prerequisites are deferred here.
-        deferred={'rights','integration','history','platform','semantic_review','approval'}
+        deferred={'integration','history','platform','semantic_review','approval'}
         r['publication_hard_blocks']=r['hard_blocks']
         r['hard_blocks']=[b for b in r['hard_blocks'] if b['code'] not in deferred]
-        r['rights_result']='public_source_preparation_only'
+        r['rights_result']=r['rights_status']
         approved=self.db.execute('SELECT 1 FROM approvals WHERE content_id=? AND platform=? AND version=? AND binding=?',(cid,platform,r['version'],r['binding'])).fetchone()
-        r['status']='blocked' if r['hard_blocks'] else 'ready_to_publish' if approved else 'needs_approval'
+        r['internal_production_status']='complete' if not r['hard_blocks'] else 'blocked'
+        r['status']='blocked' if r['hard_blocks'] else 'rights_pending' if r['rights_status']=='rights_pending' else 'production_complete' if approved else 'needs_approval'
         r['publication_allowed']=False
         if persist:
             with self.db:
@@ -189,7 +190,7 @@ Report missing full-account historical image fingerprints, publication rights, h
         cid='MH-'+result['selected_project'].upper()
         report['review']={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
         report['preview']={p:app.latest(cid,p)['data'] for p in ('douyin','xiaohongshu')}
-        report['status']='needs_approval' if all(r['status']=='needs_approval' for r in report['review'].values()) else 'blocked'
+        report['status']='production_complete' if all(r['status'] in ('rights_pending','production_complete','needs_approval') for r in report['review'].values()) else 'blocked'
         assert app.db.execute('SELECT COUNT(*) FROM publish_jobs').fetchone()[0]==0
         return report
     finally:

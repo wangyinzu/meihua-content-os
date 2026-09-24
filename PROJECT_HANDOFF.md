@@ -86,6 +86,8 @@ Provider 类型为 `openai_compatible`，Responses endpoint 的 Base URL 和模�
 
 Review Gate 对每个平台独立检查：九图、去重、事实、来源、品牌、视觉证据、独立 AI Review、版本绑定与人工批准。AI 完成后先到 `needs_approval`；所有者批准后才到 `ready_to_publish`。
 
+Rights / Admission 分为两级库存：`production_candidate_inventory` 允许符合素材质量、来源与访问限制要求的项目进入内部 Production；缺少明确商业授权时标记 `rights_pending / not_publishable`。`publish_cleared_inventory` 仅统计 Owner 对对应平台明确批准的项目，且项目/素材/rights metadata 发生变化会使批准失效。**安全待办：启用真实 Publishing 前，必须将 Rights 批准动作接入可验证的 Owner 身份认证；当前 CLI 的 Owner 字段是调用者声明，不能证明其真实身份。** 在完成认证前保持 `publishing_disabled=true`，不得将 CLI 声明视为真实 Owner 身份验证。
+
 Publish Package 包含最终图片、顺序、封面、标题、正文、hashtags、建议时间、content_id 和平台版本。`OfficialAdapter` 保留未来官方 API 能力；当前抖音/小红书没有适用权限，因此最后提交必须人工完成。发布状态链已经建模，但真实 API 提交关闭。
 
 ## 9. 云端与分支

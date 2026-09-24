@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from urllib.parse import urlparse,parse_qs
 from persistence import validate
 ROOT=Path(__file__).resolve().parent
-TABLES=('settings','projects','assets','facts','history','contents','revisions','reviews','queue','weekly_plans','weekly_slots','publish_jobs','events','ai_calls','ai_call_details','ai_call_admission','ai_decisions','content_memory','strategy_memory','experiments','snapshots','notices','leases','runtime_runs','definition_versions')
+TABLES=('settings','projects','assets','facts','licenses','publish_rights_approvals','history','contents','revisions','reviews','queue','weekly_plans','weekly_slots','publish_jobs','events','ai_calls','ai_call_details','ai_decisions','content_memory','strategy_memory','experiments','snapshots','notices','leases','runtime_runs','definition_versions')
 
 def decode(v):
     if not isinstance(v,str):return v
@@ -82,13 +82,24 @@ def projection(root,source='cloud'):
     for p in t.get('projects',[]):
         d=decode(p['data']);aa=[a for a in assets if a['project_id']==p['id']]
         name='Villa HA' if 'villa-ha' in d.get('source','') else ('Villa DR' if p['id']=='villa-dr' else d.get('name',p['id']))
-        projects.append({'id':p['id'],'name':name,'topic':d.get('topic'),'medium':d.get('medium'),'source':d.get('source'),'assets':aa,'facts':[decode(f['data']) for f in t.get('facts',[]) if f['project_id']==p['id']]})
+        project_assets=[{'id':a['id'],'project_id':a['project_id'],'data':decode(a['data'])} for a in t.get('assets',[]) if a['project_id']==p['id']]
+        project_licenses=[{'id':l['id'],'project_id':l['project_id'],'data':decode(l['data'])} for l in t.get('licenses',[]) if l['project_id']==p['id']]
+        from rights_policy import clearance
+        rights_by_platform={pl:clearance(p['id'],pl,d,project_assets,project_licenses,t.get('publish_rights_approvals',[])) for pl in ('douyin','xiaohongshu')}
+        facts=[decode(f['data']) for f in t.get('facts',[]) if f['project_id']==p['id']]
+        durable=sum(a['data'].get('durable_store')=='private_github_release_v1' and not a['data'].get('editorial_exclusion') for a in project_assets)
+        candidate=durable>=9 and any(f.get('verified') is True and f.get('source') for f in facts)
+        projects.append({'id':p['id'],'name':name,'topic':d.get('topic'),'medium':d.get('medium'),'source':d.get('source'),'assets':aa,'facts':facts,
+                         'inventory_class':'production_candidate_inventory' if candidate else None,
+                         'rights_status':'publish_cleared' if all(x['status']=='publish_cleared' for x in rights_by_platform.values()) else 'rights_pending',
+                         'rights_by_platform':{pl:x['status'] for pl,x in rights_by_platform.items()},
+                         'publishable':bool(candidate and all(x['status']=='publish_cleared' for x in rights_by_platform.values()))})
     selected=next((p for p in projects if sum(bool(a['visual']) for a in p['assets'])>=9),None)
     if not selected:selected=next((p for p in projects if len(p['assets'])>=9),projects[0] if projects else None)
     cid=next((x['id'] for x in t.get('contents',[]) if selected and x['project_id']==selected['id']),None)
     previews={};gate=last_report.get('review',{})
     # Only an actual completed report can provide final drafts; templates are not AI output.
-    if last_report.get('status')=='needs_approval' and last_report.get('preview') and all(len(d.get('asset_ids',[]))>=9 and gate.get(pl,{}).get('image_check',{}).get('effective_count',0)>=9 for pl,d in last_report['preview'].items()):previews=last_report['preview']
+    if last_report.get('status') in ('needs_approval','production_complete') and last_report.get('preview') and all(len(d.get('asset_ids',[]))>=9 and gate.get(pl,{}).get('image_check',{}).get('effective_count',0)>=9 for pl,d in last_report['preview'].items()):previews=last_report['preview']
     latest_error=last_report.get('error') or (calls[-1].get('error_code') if calls else None)
     latest_failed=next((c for c in reversed(calls) if c['state']=='failed'),None)
     retry_count=sum(c['state']=='failed' and latest_failed and c['input_hash']==latest_failed['input_hash'] for c in calls)
@@ -116,7 +127,9 @@ def projection(root,source='cloud'):
             weekly.append(dict(s,project_name=names.get(s['project_id'],s['project_id']),drafts=drafts,
               reviews={pl:(review.get((s.get('content_id'),pl)) or {}).get('status') for pl in ('douyin','xiaohongshu')}))
     weekly_plan={'plan':dict(plan) if plan else None,'slots':weekly}
-    output={'origin':origin,'source':source,'status':'Paused' if settings.get('paused') else ('Degraded' if latest_error else 'Online'),'provider_status':'Degraded' if latest_error else 'Unknown','error':latest_error,'retry_count':retry_count,'recoverable':bool(latest_error and retry_count<3),'paused':bool(settings.get('paused')),'projects':projects,'selected_project':selected['id'] if selected else None,'content_id':cid,'stages':[{'name':n,'label':l,'state':s} for n,l,s in stages],'previews':previews,'gate':gate,'weekly_plan':weekly_plan,'calls':calls,'journal':journal[:60],'memory':memory,'history':[dict(r,data=decode(r['data'])) for r in t.get('history',[])],'queue':t.get('queue',[]),'snapshots':[r for r in t.get('snapshots',[]) if decode(r.get('data',{})).get('source')==('mock' if source=='mock' else 'official')],'models':model_names,'limits':{k:ai.get(k) for k in ('daily_cost','weekly_cost','dry_run_total_cost','daily_tokens','weekly_tokens','timeout_seconds','maximum_attempts')},'controls':{'ai_enabled':config.get('ai_enabled',False),'discovery_enabled':config.get('public_collection',{}).get('enabled',False),'publishing_disabled':config.get('publishing_disabled',True),'autonomy':config.get('autonomy'),'local_only':True},'notices':[{'id':n['id'],'message':n['message'],'severity':n['severity']} for n in t.get('notices',[]) if not n.get('ack_at')],'runner':{'leases':t.get('leases',[]),'last_runs':t.get('runtime_runs',[])[-3:],'online_verified':False},'backups':[{'at':e['created_at'],'kind':e['kind']} for e in events if e['kind'] in ('backup_verified','restored_paused')][-5:]}
+    candidate_count=sum(p['inventory_class']=='production_candidate_inventory' for p in projects)
+    cleared_count=sum(p['publishable'] for p in projects)
+    output={'origin':origin,'source':source,'status':'Paused' if settings.get('paused') else ('Degraded' if latest_error else 'Online'),'provider_status':'Degraded' if latest_error else 'Unknown','error':latest_error,'retry_count':retry_count,'recoverable':bool(latest_error and retry_count<3),'paused':bool(settings.get('paused')),'projects':projects,'inventory':{'production_candidate_inventory':candidate_count,'publish_cleared_inventory':cleared_count,'qualified_projects':candidate_count},'selected_project':selected['id'] if selected else None,'content_id':cid,'stages':[{'name':n,'label':l,'state':s} for n,l,s in stages],'previews':previews,'gate':gate,'weekly_plan':weekly_plan,'calls':calls,'journal':journal[:60],'memory':memory,'history':[dict(r,data=decode(r['data'])) for r in t.get('history',[])],'queue':t.get('queue',[]),'snapshots':[r for r in t.get('snapshots',[]) if decode(r.get('data',{})).get('source')==('mock' if source=='mock' else 'official')],'models':model_names,'limits':{k:ai.get(k) for k in ('daily_cost','weekly_cost','dry_run_total_cost','daily_tokens','weekly_tokens','timeout_seconds','maximum_attempts')},'controls':{'ai_enabled':config.get('ai_enabled',False),'discovery_enabled':config.get('public_collection',{}).get('enabled',False),'publishing_disabled':config.get('publishing_disabled',True),'autonomy':config.get('autonomy'),'local_only':True},'notices':[{'id':n['id'],'message':n['message'],'severity':n['severity']} for n in t.get('notices',[]) if not n.get('ack_at')],'runner':{'leases':t.get('leases',[]),'last_runs':t.get('runtime_runs',[])[-3:],'online_verified':False},'backups':[{'at':e['created_at'],'kind':e['kind']} for e in events if e['kind'] in ('backup_verified','restored_paused')][-5:]}
     output['binding']=hashlib.sha256(json.dumps([source,settings.get('paused'),config],sort_keys=True).encode()).hexdigest()
     return clean(output),image_map
 

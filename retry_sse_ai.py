@@ -41,6 +41,6 @@ def main():
         GitHubBranchStore().save(export_state(root))
         print('COMPLETE_SANITIZED_RESPONSES')
         print(json.dumps(safe,ensure_ascii=False,indent=2))
-    if not report or report.get('status')!='needs_approval':raise SystemExit(2)
+    if not report or report.get('status') not in ('production_complete','needs_approval'):raise SystemExit(2)
 
 if __name__=='__main__':main()

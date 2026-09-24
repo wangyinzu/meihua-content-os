@@ -92,6 +92,7 @@ def main():
     rs=sub.add_parser('restore');rs.add_argument('backup',type=Path);rs.add_argument('target',type=Path)
     ack=sub.add_parser('ack');ack.add_argument('notice_id',type=int)
     approve=sub.add_parser('approve');approve.add_argument('content_id');approve.add_argument('platform',choices=['douyin','xiaohongshu']);approve.add_argument('--actor',required=True)
+    rights=sub.add_parser('approve-publish-rights');rights.add_argument('project_id');rights.add_argument('platform',choices=['douyin','xiaohongshu']);rights.add_argument('--owner',required=True);rights.add_argument('--evidence',required=True);rights.add_argument('--rationale',required=True);rights.add_argument('--confirm-owner',action='store_true')
     cancel=sub.add_parser('cancel');cancel.add_argument('job_id',type=int)
     args=parser.parse_args()
     if args.command=='restore':print(restore(args.backup,args.target));return
@@ -124,6 +125,7 @@ def main():
             try:result=str(backup(app))
             finally:release(app,owner)
         elif args.command=='approve':result=app.approve(args.content_id,args.platform,args.actor)
+        elif args.command=='approve-publish-rights':result=app.approve_publish_rights(args.project_id,args.platform,args.owner,args.evidence,args.rationale,args.confirm_owner)
         elif args.command=='reconcile':app.reconcile(datetime.now(timezone.utc));result=app.dashboard()
         elif args.command=='cancel':app.cancel(args.job_id,datetime.now(timezone.utc));result=app.dashboard()
         elif args.command=='ack':

@@ -112,7 +112,7 @@ class Runtime(OS):
             r['rights_result'] = 'public_research_test_not_a_license' if public_test else 'simulation_only_not_a_license'
             if public_test:r['warnings'].append('公开素材仅用于内部 Mock 研究；未判断转载授权，禁止真实发布')
         else:
-            r['rights_result'] = 'blocked_rights' if any(x['code'] == 'rights' for x in r['hard_blocks']) else 'evidence_checked'
+            r['rights_result'] = r['rights_status']
         if not (fixture or public_test) and not self.integration_ready(platform):
             r['hard_blocks'].append({'code': 'integration', 'detail': 'pending_integration：真实官方连接与权限未接入'})
         content=self.db.execute('SELECT project_id FROM contents WHERE id=?',(cid,)).fetchone()
@@ -143,8 +143,11 @@ class Runtime(OS):
             if not decision_valid(self,cid,platform):
                 r['hard_blocks'].append({'code':'ai_review','detail':'缺少与当前稿件及事实对应的真实AI独立审核'})
                 codes.add('ai_review')
-        r['status'] = ('blocked_rights' if 'rights' in codes else 'blocked' if codes-{'approval'} else
-                       'needs_approval' if codes else 'ready_for_mock' if fixture or public_test else 'ready_to_publish')
+        r['status'] = ('blocked' if codes-{'approval'} else
+                       'rights_pending' if self.environment=='production' and r['rights_status']=='rights_pending' else
+                       'needs_approval' if codes else
+                       'ready_for_mock' if fixture or public_test else
+                       'rights_pending' if r['rights_status'] == 'rights_pending' else 'ready_to_publish')
         if persist:
             with self.db:
                 self.db.execute('INSERT INTO reviews(content_id,platform,version,data,created_at) VALUES(?,?,?,?,?)', (cid, platform, r['version'], dump(r), utcnow()))
@@ -216,11 +219,9 @@ class Runtime(OS):
             if self.db.execute('SELECT 1 FROM queue WHERE content_id=? AND day>=?', (cid, start.isoformat())).fetchone(): continue
             rs = [self.review(cid, pl, False) for pl in PLATFORMS]
             if any(b['code'] in ('image_count','image_quality') for r in rs for b in r['hard_blocks']):continue
-            clear = all(r['rights_result'] != 'blocked_rights' for r in rs)
             family = p['data'].get('topic_family', p['data']['topic'])
             recent = sum(h['data'].get('topic_family',h['data'].get('topic')) == family for h in self.rows('history'))
-            owned = any(l['project_id']==p['id'] and l['data'].get('status')=='owned' for l in self.rows('licenses'))
-            score = (1000 if clear else 0) + (100 if owned and clear else 0) + p['data'].get('editorial_score',50) - recent*4 + weights.get(family,0)*10 + min(20,(self.setting('ai_candidate_priority') or {}).get(p['id'],0))
+            score = p['data'].get('editorial_score',50) - recent*4 + weights.get(family,0)*10 + min(20,(self.setting('ai_candidate_priority') or {}).get(p['id'],0))
             candidates.append((score,cid,p['data']['topic']))
         candidates.sort(key=lambda x:(-x[0],x[1]))
         directions = self.setting('topic_directions')

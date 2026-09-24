@@ -33,10 +33,19 @@ class WeeklyAutomationTests(unittest.TestCase):
     def test_end_to_end_mock_checkpoint_and_idempotent_resume(self):
         create_plan(self.app,self.ids,self.now);self.app.close()
         result=run(self.root,self.now,self.producer,persist=False)
-        self.assertEqual((result['state'],result['completed'],result['failed']),('needs_approval',14,0))
+        self.assertEqual((result['state'],result['completed'],result['failed']),('production_complete',14,0))
         again=run(self.root,self.now,self.producer,persist=False);self.assertEqual(again['state'],'no_active_plan')
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
+    def test_rights_pending_is_a_completed_internal_weekly_slot(self):
+        create_plan(self.app,self.ids,self.now);self.app.close()
+        def producer(app,pid,now,auto_approve,automated):
+            return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'rights_pending','rights_status':'rights_pending'}
+        result=run(self.root,self.now,producer,persist=False)
+        self.assertEqual((result['state'],result['completed'],result['failed']),('production_complete',14,0))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(self.app.db.execute("SELECT COUNT(*) FROM weekly_slots WHERE status='rights_pending'").fetchone()[0],14)
     def test_thirty_calls_per_day_finishes_before_monday(self):
         friday=datetime(2026,9,18,1,0,tzinfo=timezone.utc)
         create_plan(self.app,self.ids,friday);self.app.close();used={}
@@ -52,7 +61,7 @@ class WeeklyAutomationTests(unittest.TestCase):
         roles=[r['role'] for r in app.db.execute("SELECT role FROM weekly_slots WHERE status='needs_approval' ORDER BY ordinal")]
         app.close();self.assertEqual(roles[:7],['primary']*7)
         sunday=datetime(2026,9,20,1,0,tzinfo=timezone.utc)
-        final=run(self.root,sunday,capped,persist=False);self.assertEqual((final['state'],final['completed'],used['2026-09-20']),('needs_approval',14,10))
+        final=run(self.root,sunday,capped,persist=False);self.assertEqual((final['state'],final['completed'],used['2026-09-20']),('production_complete',14,10))
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
     def test_swap_changes_roles_without_regeneration(self):
@@ -85,7 +94,7 @@ class WeeklyAutomationTests(unittest.TestCase):
         research=restored/'research';research.mkdir();(research/'control-center-business-state.json').write_text(__import__('json').dumps(payload),encoding='utf-8')
         view,_=projection(restored,'cloud')
         self.assertEqual(len(view['weekly_plan']['slots']),14)
-        self.assertEqual(view['weekly_plan']['plan']['state'],'needs_approval')
+        self.assertEqual(view['weekly_plan']['plan']['state'],'production_complete')
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
     def test_no_codex_survival_across_failure_and_next_week(self):
@@ -97,13 +106,13 @@ class WeeklyAutomationTests(unittest.TestCase):
         interrupted=run(self.root,self.now,transient,persist=False)
         self.assertEqual((interrupted['state'],interrupted['completed'],interrupted['failed']),('recoverable',13,1))
         recovered=run(self.root,self.now+__import__('datetime').timedelta(days=1),transient,persist=False)
-        self.assertEqual((recovered['state'],recovered['completed']),('needs_approval',14))
+        self.assertEqual((recovered['state'],recovered['completed']),('production_complete',14))
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai');second_now=self.now+__import__('datetime').timedelta(days=7)
         second=create_plan(self.app,self.ids,second_now)
         self.assertNotEqual(first,second);self.app.close()
         next_week=run(self.root,second_now,self.producer,persist=False)
-        self.assertEqual((next_week['state'],next_week['completed']),('needs_approval',14))
+        self.assertEqual((next_week['state'],next_week['completed']),('production_complete',14))
         self.app=PreparationRuntime(self.root/'live_ai')
 
 if __name__=='__main__':unittest.main()

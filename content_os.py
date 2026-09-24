@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS facts(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS licenses(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS publish_rights_approvals(project_id TEXT NOT NULL,platform TEXT NOT NULL,binding TEXT NOT NULL,owner TEXT NOT NULL,evidence_ref TEXT NOT NULL,rationale TEXT NOT NULL,approved_at TEXT NOT NULL,PRIMARY KEY(project_id,platform));
 CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,platform TEXT NOT NULL,data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS contents(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),topic TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS revisions(content_id TEXT REFERENCES contents(id),platform TEXT NOT NULL,version INTEGER NOT NULL,data TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(content_id,platform,version));
@@ -156,6 +157,14 @@ class OS:
                 'licenses': licenses, 'license_file_hashes': license_files,
                 'project': next(r for r in self.rows('projects') if r['id'] == pid)}
 
+    def publish_rights_status(self, project_id, platform):
+        project = next(p for p in self.rows('projects') if p['id'] == project_id)
+        assets = [a for a in self.rows('assets') if a['project_id'] == project_id]
+        licenses = [l for l in self.rows('licenses') if l['project_id'] == project_id]
+        approvals = [dict(r) for r in self.db.execute('SELECT * FROM publish_rights_approvals')]
+        from rights_policy import clearance
+        return clearance(project_id, platform, project['data'], assets, licenses, approvals)
+
     def review(self, cid, platform, persist=True, today=None, ignore_job=False):
         today = today or date.today()
         rev = self.latest(cid, platform)
@@ -195,8 +204,7 @@ class OS:
                 and (x.get('expires_at') or '0000-01-01') >= today.isoformat()
                 and x.get('attribution') == d.get('attribution')
                 and x.get('terms_compatible') is True)
-        if not covered:
-            block('rights', '缺少覆盖所选图片、企业用途和本平台的有效授权证据')
+        license_evidence = covered
         if not ev['rule'] or d.get('rule_version') != self.setting('active_rule'):
             block('rules', '规则版本不匹配')
         rules = ev['rule']['data'] if ev['rule'] else {}
@@ -244,10 +252,16 @@ class OS:
             block('job', '已有发布任务：' + job['state'])
         if self.setting('paused'):
             block('paused', '全局已暂停')
+        rights = self.publish_rights_status(ev['content']['project_id'], platform)
         codes = {f['code'] for f in failures}
-        status = 'blocked_rights' if 'rights' in codes else ('blocked' if codes - {'approval'} else ('needs_approval' if codes else 'ready_to_publish'))
+        other_blocks = codes - {'approval'}
+        status = ('blocked' if other_blocks else 'rights_pending' if rights['status'] != 'publish_cleared'
+                  else 'needs_approval' if codes else 'ready_to_publish')
         result = {'content_id': cid, 'platform': platform, 'version': rev['version'], 'binding': binding,
-                  'image_check':image_check,'status': status, 'hard_blocks': failures, 'warnings': warnings, 'reviewed_at': utcnow()}
+                  'image_check':image_check,'status': status, 'rights_status': rights['status'],
+                  'rights_approval': {k: rights[k] for k in ('owner','evidence_ref','rationale','approved_at')},
+                  'license_evidence_status': 'verified' if license_evidence else 'not_verified',
+                  'hard_blocks': failures, 'warnings': warnings, 'reviewed_at': utcnow()}
         if persist:
             with self.db:
                 self.db.execute('INSERT INTO reviews(content_id,platform,version,data,created_at) VALUES(?,?,?,?,?)', (cid, platform, rev['version'], dump(result), utcnow()))
@@ -264,6 +278,23 @@ class OS:
             self.db.execute('INSERT INTO approvals(content_id,platform,version,binding,actor,created_at) VALUES(?,?,?,?,?,?)', (cid, platform, r['version'], r['binding'], actor, utcnow()))
             self.event('approved', {'content_id': cid, 'platform': platform, 'version': r['version'], 'binding': r['binding'], 'actor': actor})
         return self.review(cid, platform)
+
+    def approve_publish_rights(self, project_id, platform, owner, evidence_ref, rationale, confirmed_by_owner=False):
+        if not confirmed_by_owner or not owner.strip() or not evidence_ref.strip() or not rationale.strip():
+            raise ValueError('必须由人工 Owner 明确确认，并记录证据来源和批准理由')
+        if platform not in PLATFORMS: raise ValueError('未知发布平台')
+        project = next((p for p in self.rows('projects') if p['id'] == project_id), None)
+        if not project: raise ValueError('项目不存在')
+        from rights_policy import binding as rights_binding
+        assets = [a for a in self.rows('assets') if a['project_id'] == project_id]
+        licenses = [l for l in self.rows('licenses') if l['project_id'] == project_id]
+        current = rights_binding(project['data'], assets, licenses)
+        with self.db:
+            self.db.execute('INSERT INTO publish_rights_approvals VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,platform) DO UPDATE SET binding=excluded.binding,owner=excluded.owner,evidence_ref=excluded.evidence_ref,rationale=excluded.rationale,approved_at=excluded.approved_at',
+                            (project_id, platform, current, owner.strip(), evidence_ref.strip(), rationale.strip(), utcnow()))
+            self.event('publish_rights_owner_approved', {'project_id': project_id, 'binding': current,
+                        'platform':platform,'owner': owner.strip(), 'evidence_ref': evidence_ref.strip(), 'rationale': rationale.strip()})
+        return 'publish_cleared'
 
     def plan(self, start=None, horizon=7):
         start = start or date.today()
@@ -317,7 +348,7 @@ class OS:
         text = d['title'] + '\n\n' + d['body'] + '\n\n' + d['attribution'] + '\n\n' + ' '.join('#'+x for x in d['hashtags'])
         (folder / '文案.txt').write_text(text, encoding='utf-8')
         (folder / 'manifest.json').write_text(json.dumps({'review': r, 'files': files, 'cover_asset': d['cover_asset'], 'scope': 'local_preview_only', 'live_review_required': True}, ensure_ascii=False, indent=2), encoding='utf-8')
-        (folder / '先读我.txt').write_text(f'导出时状态：{r["status"]}\n此包只是本地快照，不是持久发布许可。每次发布前必须重新审核。\nblocked_rights 图片不得公开发布；复制文件未重编码。\n', encoding='utf-8')
+        (folder / '先读我.txt').write_text(f'导出时状态：{r["status"]}\n此包只是本地快照，不是持久发布许可。每次发布前必须重新审核。\nrights_pending 内容不可发布；复制文件未重编码。\n', encoding='utf-8')
         with self.db:
             self.event('package_exported', {'content_id': cid, 'platform': platform, 'path': str(folder.relative_to(self.root)), 'status': r['status']})
         return folder
@@ -470,6 +501,13 @@ def main():
         p.add_argument('platform', choices=PLATFORMS)
         if name == 'approve':
             p.add_argument('--actor', required=True)
+    owner = sub.add_parser('approve-publish-rights')
+    owner.add_argument('project_id')
+    owner.add_argument('platform', choices=PLATFORMS)
+    owner.add_argument('--owner', required=True)
+    owner.add_argument('--evidence', required=True)
+    owner.add_argument('--rationale', required=True)
+    owner.add_argument('--confirm-owner', action='store_true')
     args = parser.parse_args()
     app = OS(args.root)
     try:
@@ -492,6 +530,8 @@ def main():
             result = app.approve(args.content_id, args.platform, args.actor)
         elif args.cmd == 'begin-manual':
             result = app.begin_manual(args.content_id, args.platform)
+        elif args.cmd == 'approve-publish-rights':
+            result = app.approve_publish_rights(args.project_id, args.platform, args.owner, args.evidence, args.rationale, args.confirm_owner)
         else:
             result = getattr(app, args.cmd)(args.content_id, args.platform)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
