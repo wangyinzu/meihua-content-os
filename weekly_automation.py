@@ -59,7 +59,7 @@ def create_supply_checkpoint(app,now):
         app.event('weekly_supply_started',{'plan_id':ident,'week_start':start.isoformat(),'required':14,'timezone':'Asia/Shanghai'})
     return ident
 
-def supply(root,now=None,force=False):
+def supply(root,now=None,force=False,inventory_only=False):
     now=now or datetime.now(timezone.utc);root=Path(root)
     public=init_mock(root/'public_test',base=root,count=0);app=PreparationRuntime(root/'live_ai')
     try:
@@ -67,7 +67,7 @@ def supply(root,now=None,force=False):
         if current and current['state']!='supplying':return {'state':current['state'],'plan_id':current['id'],'reused':True}
         if not current:
             if not force and now.astimezone(TZ).weekday()!=SUPPLY_WEEKDAY:return {'state':'not_due'}
-            create_supply_checkpoint(app,now)
+            if not inventory_only:create_supply_checkpoint(app,now)
         qualified=durable_candidates(public)
         if len(qualified)<14:
             collection=public.config.get('public_collection',{})
@@ -81,6 +81,10 @@ def supply(root,now=None,force=False):
         if len(qualified)<14:
             with app.db:app.event('weekly_supply_insufficient',{'qualified':len(qualified),'required':14})
             return {'state':'needs_assets','qualified':len(qualified),'required':14}
+        if inventory_only:
+            if current:
+                with app.db:app.db.execute('UPDATE weekly_plans SET state="supply_complete",updated_at=?,error=NULL WHERE id=?',(utcnow(),current['id']))
+            return {'state':'supply_complete','qualified':len(qualified)}
         for pid in qualified[:14]:transfer(public,app,pid)
         ident=create_plan(app,qualified[:14],now,current['id'] if current else None)
         return {'state':'producing','plan_id':ident,'qualified':len(qualified)}
@@ -152,6 +156,6 @@ def execute(root,force=False):
     GitHubBranchStore().save(export_state(root));return result
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');a=p.parse_args()
-    result=supply(a.root,force=a.force) if a.command=='supply' else run(a.root) if a.command=='run' else execute(a.root,a.force)
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');a=p.parse_args()
+    result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root) if a.command=='run' else execute(a.root,a.force)
     print(json.dumps(result,ensure_ascii=False))

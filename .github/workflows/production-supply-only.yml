@@ -29,7 +29,7 @@ jobs:
       - name: Restore durable state
         run: python cloud_v1.py restore --root runtime
       - name: Run bounded Production Discovery and supply
-        run: python weekly_automation.py supply --root runtime
+        run: python weekly_automation.py supply --root runtime --force --inventory-only
       - name: Persist durable state and supply checkpoint
         run: |
           python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"

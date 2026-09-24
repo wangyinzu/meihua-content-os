@@ -47,6 +47,19 @@ class WeeklyAutomationTests(unittest.TestCase):
         from architecture_source_registry import active_source_urls
         self.assertEqual(config['sources'],active_source_urls())
         self.assertEqual((config['projects_per_run'],config['daily_download_mb']),(4,96))
+    def test_inventory_only_supply_never_creates_production_plan_or_slots(self):
+        self.app.close()
+        from live_ai_dry_run import PreparationRuntime
+        ids=[f'candidate-{i}' for i in range(14)]
+        with patch('weekly_automation.init_mock',side_effect=lambda target,base,count:init_mock(target,Path(__file__).parent,count)), \
+             patch('weekly_automation.durable_candidates',return_value=ids), \
+             patch('weekly_automation.transfer') as transfer:
+            result=supply(self.root,now=self.now,force=True,inventory_only=True)
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(result,{'state':'supply_complete','qualified':14})
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],0)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots').fetchone()[0],0)
+        transfer.assert_not_called()
     def test_end_to_end_mock_checkpoint_and_idempotent_resume(self):
         create_plan(self.app,self.ids,self.now);self.app.close()
         result=run(self.root,self.now,self.producer,persist=False)
