@@ -153,6 +153,21 @@ class PublicAssetTests(unittest.TestCase):
             self.app.db.execute('INSERT INTO assets VALUES(?,?,?)',('durable-asset',project_id,json.dumps({'path':'media/not-cached.jpg','durable_store':'private_github_release_v1'})))
         processed={source};_requeue_missing_active_media(self.app,processed,{'www.som.com'})
         self.assertIn(source,processed);self.assertTrue(any(a['project_id']==project_id for a in self.app.rows('assets')))
+
+    def test_missing_cache_asset_does_not_delete_durable_candidate_images(self):
+        from public_assets import _requeue_missing_active_media
+        project_id='mixed-durable-public-project';source='https://www.som.com/projects/mixed'
+        with self.app.db:
+            self.app.db.execute('INSERT INTO projects VALUES(?,?)',(project_id,json.dumps({'source':source,'public_collection':True})))
+            for i in range(9):
+                self.app.db.execute('INSERT INTO assets VALUES(?,?,?)',(f'durable-{i}',project_id,json.dumps({
+                    'path':f'media/missing-{i}.jpg','durable_store':'private_github_release_v1'})))
+            self.app.db.execute('INSERT INTO assets VALUES(?,?,?)',('cache-only',project_id,json.dumps({'path':'media/evicted.jpg'})))
+        processed={source};_requeue_missing_active_media(self.app,processed,{'www.som.com'})
+        rows=[a for a in self.app.rows('assets') if a['project_id']==project_id]
+        self.assertEqual(len(rows),9)
+        self.assertTrue(all(a['data']['durable_store']=='private_github_release_v1' for a in rows))
+        self.assertNotIn(source,processed)
     def test_sasaki_adapter_excludes_language_duplicates(self):
         class Client:
             def get(self,url,limit=0):

@@ -70,9 +70,12 @@ def _requeue_missing_active_media(app,processed,active_hosts):
         data=project['data'];source=canonical(data.get('source',''))
         if not data.get('public_collection') or urlsplit(source).netloc not in active_hosts:continue
         assets=[a for a in app.rows('assets') if a['project_id']==project['id']]
-        if assets and all((app.root/a['data'].get('path','')).is_file() or a['data'].get('durable_store')=='private_github_release_v1' for a in assets):continue
-        _discard_project_assets(app,project['id'])
-        processed.discard(source)
+        missing=[a for a in assets if not (app.root/a['data'].get('path','')).is_file()
+                 and a['data'].get('durable_store')!='private_github_release_v1']
+        if missing:
+            with app.db:
+                app.db.executemany('DELETE FROM assets WHERE id=?',[(a['id'],) for a in missing])
+        if not assets or missing:processed.discard(source)
 
 RESTRICTIONS = re.compile(r'禁止转载|不得转载|禁止商业使用|不得用于商业|付费授权|未经.{0,12}许可.{0,12}(?:不得|禁止)|'
     r'no\s+(?:reproduction|republication|commercial use)|(?:reproduction|commercial use|republication).{0,60}(?:prohibited|not permitted)|'
