@@ -43,6 +43,10 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.app=PreparationRuntime(self.root/'live_ai')
         self.assertEqual(result['state'],'needs_assets')
         sync.assert_called_once_with(unittest.mock.ANY,release_store.return_value,{'new-candidate'})
+        config=__import__('json').loads((self.root/'public_test'/'config.json').read_text(encoding='utf-8'))['public_collection']
+        from architecture_source_registry import active_source_urls
+        self.assertEqual(config['sources'],active_source_urls())
+        self.assertEqual((config['projects_per_run'],config['daily_download_mb']),(4,96))
     def test_end_to_end_mock_checkpoint_and_idempotent_resume(self):
         create_plan(self.app,self.ids,self.now);self.app.close()
         result=run(self.root,self.now,self.producer,persist=False)

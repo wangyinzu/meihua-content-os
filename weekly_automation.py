@@ -9,6 +9,7 @@ from live_ai_dry_run import PreparationRuntime
 from persistence import GitHubBranchStore,export_state
 from public_assets import collect as discover
 from durable_assets import GitHubReleaseStore,sync_qualified
+from architecture_source_registry import active_source_urls
 from six_project_production import durable_candidates,transfer,produce
 
 TZ=ZoneInfo('Asia/Shanghai')
@@ -69,6 +70,10 @@ def supply(root,now=None,force=False):
             create_supply_checkpoint(app,now)
         qualified=durable_candidates(public)
         if len(qualified)<14:
+            collection=public.config.get('public_collection',{})
+            collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,daily_download_mb=96)
+            public.config['public_collection']=collection
+            public.config_path.write_text(json.dumps(public.config,ensure_ascii=False),encoding='utf-8')
             report=discover(public,force=False)
             new_candidates=set(report.get('inventory',{}).get('candidate_project_ids',[]))
             if new_candidates:sync_qualified(public,GitHubReleaseStore(),new_candidates)

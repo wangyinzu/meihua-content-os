@@ -94,22 +94,32 @@ class PublicAssetTests(unittest.TestCase):
     def test_registry_activates_only_measured_high_density_sources(self):
         self.assertGreaterEqual(len(SOURCES),10)
         self.assertEqual(active_source_urls(),[
-            'https://studiosaxe.com/projects/','https://www.lakeflato.com/projects',
-            'https://www.som.com/projects/','https://www.shl.dk/work/',
-            'https://batesmasi.com/projects/'
+            'https://www.gensler.com/projects','https://studiosaxe.com/projects/',
+            'https://www.lakeflato.com/projects','https://www.som.com/projects/',
+            'https://www.shl.dk/work/','https://batesmasi.com/projects/',
         ])
 
-    def test_round_two_registry_has_measured_candidates_and_five_new_active_studios(self):
+    def test_registry_activates_measured_gensler_source(self):
         from architecture_source_registry import SOURCES
         new_ids={'shl','bates-masi','studio-saxe','lake-flato','som'}
         studios=[s for s in SOURCES if s['kind']=='studio']
         self.assertGreaterEqual(len(studios),27)
         active={s['id'] for s in studios if s['status']=='active'}
         self.assertTrue(new_ids <= active)
-        self.assertTrue({'sasaki','gensler'}.isdisjoint(active))
+        self.assertIn('gensler',active)
+        self.assertNotIn('sasaki',active)
+        gensler=next(s for s in studios if s['id']=='gensler')
+        self.assertGreaterEqual(gensler['nine_image_rate'],0.5)
+        self.assertGreaterEqual(gensler['average_effective_images'],9)
         for source in (s for s in studios if s['id'] in new_ids):
             self.assertGreaterEqual(source['samples'],1)
             self.assertGreaterEqual(source['nine_image_rate'],0.5)
+
+    def test_supply_download_budget_remains_bounded(self):
+        from public_assets import PublicClient
+        client=PublicClient()
+        self.assertEqual(client.budget,96*1024**2)
+        self.assertEqual(client.MAX_REQUESTS,120)
 
     def test_incomplete_import_is_removed_after_nine_image_gate(self):
         from public_assets import _discard_incomplete_project

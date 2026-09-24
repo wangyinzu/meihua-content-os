@@ -25,7 +25,7 @@ DEFAULT = {'enabled': False, 'sources': active_source_urls()+['https://jumaarchi
            'https://archinect.com/home/projects', 'https://worldarchitecture.org/',
            'https://www.e-architect.com/projects', 'https://www.metalocus.es/en'],
            'projects_per_run': 2, 'pages_per_source': 4, 'images_per_project': 16,
-           'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 60}
+           'min_long_edge': 1600, 'max_inventory_projects': 30, 'daily_download_mb': 96}
 
 def inventory_status(app):
     """Separate internal production candidates from Owner-cleared publication inventory."""
@@ -198,7 +198,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class PublicClient:
-    def __init__(self, budget=60*1024**2):
+    MAX_REQUESTS = 120
+
+    def __init__(self, budget=96*1024**2):
         self.opener=urllib.request.build_opener(NoRedirect())
         self.robots={};self.bytes=0;self.budget=budget;self.requests=0;self.last={}
 
@@ -208,7 +210,7 @@ class PublicClient:
             host=urlsplit(url).netloc
             delay=.3-(time.monotonic()-self.last.get(host,0))
             if delay>0:time.sleep(delay)
-            if self.requests>=90:raise ValueError('request_budget_exhausted')
+            if self.requests>=self.MAX_REQUESTS:raise ValueError('request_budget_exhausted')
             self.requests+=1;self.last[host]=time.monotonic()
             try:
                 response=self.opener.open(urllib.request.Request(url,headers={'User-Agent':AGENT,'Accept-Encoding':'identity'}),timeout=12)
@@ -451,12 +453,12 @@ def collect(app,client=None,force=False):
     sources=list(config['sources'])
     # Continue from the source that could not run in the prior batch. This is
     # durable and prevents a media-heavy source at the front of the registry
-    # from starving later sources under the shared 60 MB batch guard.
+    # from starving later sources under the shared 96 MB batch guard.
     cursor=checkpoint.get('source_cursor')
     if cursor:
         start=next((i for i,source in enumerate(sources) if urlsplit(source).netloc==cursor),0)
         sources=sources[start:]+sources[:start]
-    client=client or PublicClient(min(60,config['daily_download_mb'])*1024**2)
+    client=client or PublicClient(min(96,config['daily_download_mb'])*1024**2)
     results=[];imported=0;discovered=0;source_stats={}
     inventory=sum(bool(p['data'].get('public_collection')) for p in app.rows('projects'))
     if inventory>=min(30,config['max_inventory_projects']):return {'status':'inventory_limit'}
