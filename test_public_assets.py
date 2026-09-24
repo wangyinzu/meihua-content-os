@@ -46,6 +46,8 @@ class PublicAssetTests(unittest.TestCase):
             with self.assertRaises(ValueError):public_url(url)
         with patch('socket.getaddrinfo',return_value=[(None,None,None,None,('127.0.0.1',443))]):
             with self.assertRaises(ValueError):public_url('https://example.com')
+        with patch('socket.getaddrinfo',return_value=[(None,None,None,None,('8.8.8.8',443))]):
+            self.assertEqual(public_url('https://example.com/©photo.jpg'),'https://example.com/%C2%A9photo.jpg')
     def test_discovery_download_original_bytes_and_dedupe(self):
         stream=io.BytesIO();Image.new('RGB',(2000,1400),'tan').save(stream,format='JPEG');original=stream.getvalue()
         class Client:

@@ -12,7 +12,7 @@ import urllib.request
 import urllib.robotparser
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from PIL import Image
 from content_os import dump, utcnow
 from fixtures import dhash
@@ -189,7 +189,8 @@ def public_url(url):
     ips = {r[4][0] for r in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)}
     if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
         raise ValueError('non_public_address')
-    return urlunsplit((u.scheme,u.netloc,u.path or '/',u.query,''))
+    return urlunsplit((u.scheme,u.netloc,quote(u.path or '/',safe="/%:@!$&'()*+,;=-._~%"),
+                       quote(u.query,safe="=&;%:@!$'()*+,-._~/?"),''))
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
