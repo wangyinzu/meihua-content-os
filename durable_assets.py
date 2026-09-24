@@ -29,7 +29,12 @@ class GitHubReleaseStore:
     def assets(self):
         if self._assets is None:
             release=self.release()
-            self._assets={a['name']:a for a in json.loads(self._run(['gh','api',f'repos/{self.repo}/releases/{release["id"]}/assets?per_page=100']))}
+            self._assets={};page=1
+            while True:
+                assets=json.loads(self._run(['gh','api',f'repos/{self.repo}/releases/{release["id"]}/assets?per_page=100&page={page}']))
+                self._assets.update({a['name']:a for a in assets})
+                if len(assets)<100:break
+                page+=1
         return self._assets
     def put(self,path,name):
         path=Path(path)

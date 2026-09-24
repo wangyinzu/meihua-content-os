@@ -68,6 +68,18 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(result['qualified_projects'],1)
         row=next(a for a in self.app.rows('assets') if a['project_id']==project['id']);self.assertEqual(row['data']['durable_store'],STORE)
         path=self.app.root/row['data']['path'];path.unlink();self.assertEqual(restore_missing(self.app,store),1);self.assertTrue(path.exists())
+
+    def test_release_asset_listing_reads_all_pages(self):
+        from durable_assets import GitHubReleaseStore
+        store=GitHubReleaseStore('owner/repo')
+        first=[{'name':f'asset-{i}','size':i} for i in range(100)]
+        second=[{'name':f'asset-{i}','size':i} for i in range(100,117)]
+        with patch.object(store,'release',return_value={'id':1}),patch.object(
+            store,'_run',side_effect=[json.dumps(first),json.dumps(second)]) as run:
+            assets=store.assets()
+        self.assertEqual(len(assets),117)
+        self.assertEqual(assets['asset-116']['size'],116)
+        self.assertIn('page=2',run.call_args_list[1].args[0][-1])
     def test_cloud_projection_includes_only_strict_public_inventory(self):
         from cloud_cockpit_snapshot import public_inventory
         assets=[{'id':f'a{i}','project_id':'qualified','data':dump({'durable_store':'private_github_release_v1','pixels':[2000,1400]})} for i in range(9)]
