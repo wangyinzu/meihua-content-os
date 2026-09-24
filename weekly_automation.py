@@ -70,8 +70,9 @@ def supply(root,now=None,force=False):
         qualified=durable_candidates(public)
         if len(qualified)<14:
             report=discover(public,force=False)
+            new_candidates=set(report.get('inventory',{}).get('candidate_project_ids',[]))
+            if new_candidates:sync_qualified(public,GitHubReleaseStore(),new_candidates)
             qualified=durable_candidates(public)
-            if qualified:sync_qualified(public,GitHubReleaseStore(),set(qualified))
         if len(qualified)<14:
             with app.db:app.event('weekly_supply_insufficient',{'qualified':len(qualified),'required':14})
             return {'state':'needs_assets','qualified':len(qualified),'required':14}

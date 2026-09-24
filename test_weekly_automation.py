@@ -4,7 +4,7 @@ from unittest.mock import patch
 from datetime import datetime,timezone
 from pathlib import Path
 from fixtures import init_mock
-from weekly_automation import schema,create_plan,create_supply_checkpoint,run,swap,next_monday,active
+from weekly_automation import schema,create_plan,create_supply_checkpoint,run,swap,next_monday,active,supply
 from persistence import export_state,restore_state
 from control_center import projection
 
@@ -30,6 +30,19 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual((checkpoint['id'],checkpoint['state']),(plan,'supplying'))
         create_plan(self.app,self.ids,self.now)
         self.assertEqual(active(self.app)['state'],'producing')
+    def test_supply_persists_newly_qualified_discovery_candidates(self):
+        self.app.close()
+        from live_ai_dry_run import PreparationRuntime
+        report={'inventory':{'candidate_project_ids':['new-candidate']}}
+        with patch('weekly_automation.init_mock',side_effect=lambda target,base,count:init_mock(target,Path(__file__).parent,count)), \
+             patch('weekly_automation.discover',return_value=report), \
+             patch('weekly_automation.durable_candidates',side_effect=[[],['new-candidate']]), \
+             patch('weekly_automation.sync_qualified') as sync, \
+             patch('weekly_automation.GitHubReleaseStore') as release_store:
+            result=supply(self.root,now=self.now,force=True)
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(result['state'],'needs_assets')
+        sync.assert_called_once_with(unittest.mock.ANY,release_store.return_value,{'new-candidate'})
     def test_end_to_end_mock_checkpoint_and_idempotent_resume(self):
         create_plan(self.app,self.ids,self.now);self.app.close()
         result=run(self.root,self.now,self.producer,persist=False)
