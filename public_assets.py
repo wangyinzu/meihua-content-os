@@ -451,9 +451,7 @@ def collect(app,client=None,force=False):
     _requeue_missing_active_media(app,processed,{urlsplit(s).netloc for s in active_source_urls()})
     pending={host:list(dict.fromkeys(urls)) for host,urls in checkpoint.get('pending',{}).items()}
     sources=list(config['sources'])
-    # Continue from the source that could not run in the prior batch. This is
-    # durable and prevents a media-heavy source at the front of the registry
-    # from starving later sources under the shared 96 MB batch guard.
+    # Resume at the saved source cursor; pending project URLs survive batches.
     cursor=checkpoint.get('source_cursor')
     if cursor:
         start=next((i for i,source in enumerate(sources) if urlsplit(source).netloc==cursor),0)
@@ -462,15 +460,17 @@ def collect(app,client=None,force=False):
     results=[];imported=0;discovered=0;source_stats={}
     inventory=sum(bool(p['data'].get('public_collection')) for p in app.rows('projects'))
     if inventory>=min(30,config['max_inventory_projects']):return {'status':'inventory_limit'}
-    # Discover every configured source before downloading. This prevents a
-    # media-rich first source from exhausting the shared request budget and
-    # starving all later indexes.
+    # Refresh only short queues so repeated index scans do not consume the
+    # request budget needed to fetch candidate galleries.
     for source in sources:
-        stat=source_stats.setdefault(urlsplit(source).netloc,{'discovered':0,'attempted':0,'qualified':0,'skipped':0})
+        host=urlsplit(source).netloc
+        stat=source_stats.setdefault(host,{'discovered':0,'attempted':0,'qualified':0,'skipped':0})
+        queue=pending.setdefault(host,[])
+        queue[:]=[url for url in queue if url not in processed]
+        if len(queue)>=2:continue
         try:
             found=source_adapter(source).discover(client,source,max(12,config['pages_per_source']*3))
             stat['discovered']+=len(found);discovered+=len(found)
-            queue=pending.setdefault(urlsplit(source).netloc,[])
             queue.extend(canonical(url) for url in found if canonical(url) not in processed and canonical(url) not in queue)
         except Exception as e:
             stat['skipped']+=1;results.append({'source':source,'status':'skipped','reason':str(e)[:160] or type(e).__name__})
@@ -507,10 +507,11 @@ def collect(app,client=None,force=False):
             except Exception as e:
                 reason=str(e)[:160] or type(e).__name__
                 stat['skipped']+=1;results.append({'source':url,'status':'skipped','reason':reason})
-                # Budget exhaustion is batch-level and recoverable. Keep this
-                # candidate at the head of its queue for the next cloud run.
+                # Keep this candidate queued, but let the next source use the
+                # budget first so a large gallery cannot starve the rest.
                 if 'budget_exhausted' in reason:
-                    checkpoint['source_cursor']=host
+                    ordered=[urlsplit(s).netloc for s in sources]
+                    checkpoint['source_cursor']=ordered[(ordered.index(host)+1)%len(ordered)]
                     exhausted=True;break
                 # Access/format failures are terminal for this exact URL; later
                 # project links from the same source remain eligible.

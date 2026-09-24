@@ -176,7 +176,7 @@ class PublicAssetTests(unittest.TestCase):
         checkpoint=json.loads((self.app.root/'public_collection_checkpoint.json').read_text())
         self.assertEqual(len(checkpoint['processed']),4)
         self.assertFalse(checkpoint['pending'])
-    def test_collection_resumes_from_budget_exhausted_source(self):
+    def test_budget_exhaustion_advances_cursor_after_preserving_candidate(self):
         self.app.config['public_collection']={'enabled':True,'sources':['https://one.example/projects','https://two.example/projects'],
             'pages_per_source':1,'projects_per_run':1,'images_per_project':16}
         (self.app.root/'public_collection_checkpoint.json').write_text(json.dumps({
@@ -193,7 +193,22 @@ class PublicAssetTests(unittest.TestCase):
         attempted=[url for url in calls if '/projects/' in url]
         self.assertEqual(attempted[0],'https://two.example/projects/b')
         checkpoint=json.loads((self.app.root/'public_collection_checkpoint.json').read_text())
-        self.assertEqual(checkpoint['source_cursor'],'two.example')
+        self.assertEqual(checkpoint['source_cursor'],'one.example')
+
+    def test_pending_candidates_skip_repeated_index_discovery(self):
+        self.app.config['public_collection']={'enabled':True,'sources':['https://one.example/projects'],
+            'pages_per_source':1,'projects_per_run':1,'images_per_project':16}
+        (self.app.root/'public_collection_checkpoint.json').write_text(json.dumps({
+            'processed':[],'pending':{'one.example':['https://one.example/projects/a','https://one.example/projects/b']},'batches':1}))
+        calls=[]
+        class Client:
+            bytes=0
+            def get(_,url,limit=0):
+                calls.append(url);return url,'text/html',b'<h1>Too few</h1>'
+        report=collect(self.app,Client())
+        self.assertEqual(report['source_stats']['one.example']['attempted'],2)
+        self.assertEqual(report['discovered_projects'],0)
+        self.assertNotIn('https://one.example/projects',calls)
     def test_repeated_cdn_policy_failure_is_circuit_broken(self):
         calls=[]
         class Client:
