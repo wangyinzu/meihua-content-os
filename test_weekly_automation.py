@@ -10,6 +10,8 @@ from control_center import projection
 
 class WeeklyAutomationTests(unittest.TestCase):
     def setUp(self):
+        self.github_actions=patch.dict(os.environ,{'GITHUB_ACTIONS':'false'})
+        self.github_actions.start();self.addCleanup(self.github_actions.stop)
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.app=init_mock(self.root/'live_ai',base=Path(__file__).parent,count=14);schema(self.app)
         self.now=datetime(2026,9,20,1,0,tzinfo=timezone.utc)
         self.ids=[f'mock-{i:02}' for i in range(1,15)]

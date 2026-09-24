@@ -106,10 +106,15 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('integrity',{x['code'] for x in self.os.review(self.cid,'douyin')['hard_blocks']})
         with self.assertRaises(ValueError):self.os.package(self.cid,'douyin')
 
-    def test_export_keeps_exact_bytes_and_block(self):
-        folder=self.os.package(self.cid,'douyin')
-        self.assertEqual((folder/'01.jpg').read_bytes(),(self.root/'media/villa-dr-01.jpg').read_bytes())
-        self.assertEqual(json.loads((folder/'manifest.json').read_text(encoding='utf-8'))['review']['status'],'blocked_rights')
+    def test_fixture_export_keeps_exact_bytes_and_block(self):
+        self.clear_fixture()
+        asset=next(a['data'] for a in self.os.rows('assets') if a['project_id']=='villa-dr')
+        folder=self.os.package(self.cid,'xiaohongshu')
+        manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+        exported=folder/manifest['files'][0]['file']
+        self.assertEqual(exported.read_bytes(),(self.root/asset['path']).read_bytes())
+        self.assertEqual(hashlib.sha256(exported.read_bytes()).hexdigest(),asset['sha256'])
+        self.assertEqual(manifest['review']['status'],'blocked_rights')
 
     def test_known_duplicate_blocks(self):
         self.clear_fixture()
@@ -178,6 +183,21 @@ class WorkflowTest(unittest.TestCase):
         self.os.add_revision(self.cid,'douyin',d)
         self.os.plan(date(2026,9,15))
         self.assertEqual(self.os.latest(self.cid,'douyin')['data']['body'],d['body'])
+
+
+class RuntimeAssetIntegrityTest(unittest.TestCase):
+    def test_restored_seed_media_paths_and_sha256(self):
+        seed=json.loads((ROOT/'seed.json').read_text(encoding='utf-8'))
+        assets=seed.get('assets',[])
+        self.assertTrue(assets,'runtime seed contains no assets')
+        media_root=(ROOT/'media').resolve()
+        for asset in assets:
+            data=asset.get('data',{})
+            with self.subTest(asset_id=asset.get('id')):
+                path=(ROOT/data['path']).resolve()
+                self.assertTrue(path.is_relative_to(media_root),'asset path escapes media directory')
+                self.assertTrue(path.is_file(),'asset file missing: '+data['path'])
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),data.get('sha256'))
 
 
 if __name__=='__main__':unittest.main(verbosity=2)
