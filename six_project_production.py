@@ -58,6 +58,7 @@ def transfer(public,app,pid):
             src=public.root/a['data']['path'];dst=app.root/a['data']['path'];dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(src,dst)
             adata=dict(a['data'],ai_processing_allowed=True)
             app.db.execute('INSERT INTO assets VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',(a['id'],pid,dump(adata)))
+    initialize_production_content(app,pid)
     return accepted
 
 def prepare_existing(app,pid):
@@ -73,9 +74,22 @@ def prepare_existing(app,pid):
             app.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(a['data']),a['id']))
     return accepted
 
-def production_candidate(app,pid):
-    project=next(p for p in app.rows('projects') if p['id']==pid)
+def initialize_production_content(app,pid):
     cid=app.generate(pid)
+    if not cid:raise AIUnavailable('production_content_initialization_failed')
+    project=next(p['data'] for p in app.rows('projects') if p['id']==pid)
+    for platform in ('douyin','xiaohongshu'):
+        try:app.latest(cid,platform)
+        except ValueError:
+            template=(project.get('template') or {}).get(platform)
+            if not template:raise AIUnavailable('production_template_missing')
+            app.add_revision(cid,platform,template)
+            app.latest(cid,platform)
+    return cid
+
+def production_candidate(app,pid,cid=None):
+    project=next(p for p in app.rows('projects') if p['id']==pid)
+    cid=cid or initialize_production_content(app,pid)
     facts=[f for f in app.rows('facts') if f['project_id']==pid and f['data'].get('verified') and f['data'].get('source')]
     assets=[a for a in app.rows('assets') if a['project_id']==pid and not a['data'].get('editorial_exclusion') and a['data'].get('public_status')=='public_source' and a['data'].get('ai_processing_allowed') is True]
     if not facts:raise AIUnavailable('candidate_requires_verified_facts')
@@ -87,7 +101,8 @@ def production_candidate(app,pid):
             'review':{pl:app.review(cid,pl,False)['status'] for pl in ('douyin','xiaohongshu')}}
 
 def produce(app,pid,now,auto_approve=True,automated=False):
-    cid=app.generate(pid)
+    prepare_existing(app,pid)
+    cid=initialize_production_content(app,pid)
     if cid and all(decision_valid(app,cid,p) for p in ('douyin','xiaohongshu')):
         review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
         if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
@@ -95,7 +110,7 @@ def produce(app,pid,now,auto_approve=True,automated=False):
         status='production_complete' if all(x['status'] in ('rights_pending','production_complete','needs_approval') for x in review.values()) else 'blocked'
         return {'project_id':pid,'content_id':cid,'status':status,'rights_status':{p:app.publish_rights_status(pid,p)['status'] for p in ('douyin','xiaohongshu')},'review':review,'reused_ai':True}
     data=context(app)
-    try: candidate=production_candidate(app,pid)
+    try: candidate=production_candidate(app,pid,cid)
     except AIUnavailable: raise
     app.ai_call_options={'manual_override':not automated,'trigger_source':'weekly_scheduler' if automated else 'manual','content_id':cid,'force_regenerate':False}
     adapter=ResponsesAdapter(app);calls=[];observations=[]
