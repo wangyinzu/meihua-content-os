@@ -37,13 +37,16 @@ class AITests(unittest.TestCase):
         (self.root/'ai_config.json').write_text(json.dumps({'prices_per_million':{'test-main':{'input':1,'output':2}}}))
         self.adapter().call('editor','main',{},self.now,'JSON')
         self.assertAlmostEqual(usage(self.app,self.now)['day']['groups'][0]['known_cost'],.00008)
-    def test_budget_hard_stop_and_review_reserve(self):
-        a=self.adapter();a.config.update(daily_tokens=5000,weekly_tokens=10000,safety_reserve=.25)
+    def test_per_call_token_guard(self):
+        a=self.adapter();a.config.update(daily_tokens=1,weekly_tokens=10000,per_run_tokens=10000)
         with self.assertRaises(AIBudgetExceeded):a.call('editor','main',{},self.now,'JSON')
+        a.config['daily_tokens']=10000
         self.assertTrue(a.call('review','main',{},self.now,'JSON',critical=True)[0]['ok'])
-    def test_unknown_cost_cannot_ignore_cost_budget(self):
+    def test_unknown_usd_cost_does_not_block_token_admission(self):
         a=self.adapter();a.config['daily_cost']=1
-        with self.assertRaises(AIBudgetExceeded):a.call('review','main',{},self.now,'JSON',critical=True)
+        a.call('review','main',{},self.now,'JSON',critical=True)
+        row=self.app.db.execute('SELECT cost,budget_cost,reserved_cost FROM ai_calls').fetchone()
+        self.assertIsNone(row['cost']);self.assertIsNone(row['budget_cost']);self.assertIsNone(row['reserved_cost'])
     def test_bounded_failure_and_fallback(self):
         calls=[]
         def fail(model,*args):calls.append(model);raise TimeoutError('SENSITIVE_TEST_KEY')

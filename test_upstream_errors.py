@@ -41,12 +41,12 @@ class UpstreamTests(unittest.TestCase):
             if len(self.calls)==1:return {'status':'failed','error':{'code':'upstream_error'}}
             return {'status':'completed','usage':{'input_tokens':1,'output_tokens':1},'output':[{'type':'message','content':[{'type':'output_text','text':'{"ok":true}'}]}]}
         self.assertTrue(self.invoke(respond)[0]['ok']);self.assertEqual(len(self.calls),2)
-    def test_budget_rechecked(self):
-        self.config.update(daily_cost=2,weekly_cost=2)
+    def test_usd_estimate_is_not_a_normal_admission_guard(self):
+        self.config.update(daily_cost=0.01,weekly_cost=0.01)
         (self.app.root/'ai_config.json').write_text(json.dumps(self.config))
         def fail():raise SupplierUpstreamError()
-        with self.assertRaisesRegex(GuardBlocked,'budget_blocked'):self.invoke(fail)
-        self.assertEqual(len(self.calls),1)
+        with self.assertRaisesRegex(AIUnavailable,'upstream_error'):self.invoke(fail)
+        self.assertEqual(len(self.calls),3)
     def test_frequency_rechecked(self):
         def fail():raise SupplierUpstreamError()
         with patch.dict(os.environ,{'MAX_AI_CALLS_PER_HOUR':'1'}):

@@ -27,6 +27,10 @@ class GuardTests(AITests):
         with self.assertRaisesRegex(AIUnavailable,'input_token_limit'):self.adapter().call('screen','fast',{'x':'a'*31000},self.now,'JSON')
     def test_output_tier(self):
         a=self.adapter();a.call('screen','fast',{},self.now,'JSON');self.assertEqual(a.config['max_output_tokens'],2000)
+    def test_derived_alias_token_cap_applies_to_production_task(self):
+        a=self.adapter();a.config['per_call_token_caps']={'editor':1}
+        with self.assertRaisesRegex(AIUnavailable,'token_budget_per_call'):
+            a.call('editor','main',{},self.now,'JSON')
     def test_reasoning_not_for_simple_task(self):
         with self.assertRaisesRegex(AIUnavailable,'reasoning_task'):self.adapter().call('screen','reasoning',{},self.now,'JSON')
     def test_hourly_guard(self):

@@ -2,7 +2,7 @@
 import json,sqlite3,hashlib,secrets,os,re,mimetypes
 from functools import lru_cache
 from pathlib import Path
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from urllib.parse import urlparse,parse_qs
 from persistence import validate
@@ -53,6 +53,8 @@ def projection(root,source='cloud'):
     for c in calls:
         c.update({k:v for k,v in details.get(c['id'],{}).items() if k!='call_id'})
         c['actual_cost']=c.get('cost') if c.get('cost_source')=='provider_reported_usd' else None
+        c['estimated_cost']=c.get('cost') if c.get('cost_source')=='configured_rate_estimate' else None
+        c['usd_estimated_or_reserved']=c.get('budget_cost') if c.get('budget_cost') is not None else c.get('reserved_cost')
         a=admit.get(c['id'],{});c.update({k:a.get(k) for k in ('content_id','task_type','trigger_source','manual_override','input_version')})
     calls.sort(key=lambda c:c['at'])
     events=t.get('events',[]);last_report={}
@@ -116,6 +118,38 @@ def projection(root,source='cloud'):
     recent=max([e['created_at'] for e in events]+[c['at'] for c in calls]+[''])
     origin['as_of']=recent;origin['read_at']=datetime.now(timezone.utc).isoformat()
     config=cfg.get('config.json',{});ai=cfg.get('ai_config.json',{})
+    local_now=datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=8)))
+    week_start=(local_now.replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(days=local_now.weekday())).astimezone(timezone.utc).isoformat()
+    active_calls=[c for c in calls if c.get('environment')==('mock' if source=='mock' else 'production')]
+    week_calls=[c for c in active_calls if c.get('at','')>=week_start]
+    def token_count(c):
+        if c.get('total_tokens') is not None:return c['total_tokens']
+        if c.get('input_tokens') is not None and c.get('output_tokens') is not None:return c['input_tokens']+c['output_tokens']
+        return c.get('reserved_tokens') or 0
+    def reported_sum(rows,key):
+        values=[c[key] for c in rows if c.get(key) is not None]
+        return sum(values) if values else None
+    weekly_used=sum(token_count(c) for c in week_calls);weekly_cap=ai.get('weekly_tokens') or 0
+    last_budget=next((decode(e['data']).get('ai_budget') for e in reversed(events) if e['kind']=='weekly_plan_checkpoint' and isinstance(decode(e['data']),dict) and decode(e['data']).get('ai_budget')),None)
+    run_id=(last_budget or {}).get('run_id') or next((c.get('run_id') for c in reversed(active_calls) if c.get('run_id')),None)
+    run_calls=[c for c in active_calls if run_id and c.get('run_id')==run_id]
+    run_used=(last_budget or {}).get('run_token_delta',sum(token_count(c) for c in run_calls))
+    token_budget={'budget_tokens':weekly_cap,'used_tokens':weekly_used,'remaining_tokens':max(0,weekly_cap-weekly_used),
+        'usage_percent':round(weekly_used*100/weekly_cap,1) if weekly_cap else None,
+        'input_tokens':reported_sum(week_calls,'input_tokens'),
+        'output_tokens':reported_sum(week_calls,'output_tokens'),
+        'cached_tokens':reported_sum(week_calls,'cached_tokens'),
+        'reasoning_tokens':reported_sum(week_calls,'reasoning_tokens'),
+        'weekly_token_delta':(last_budget or {}).get('weekly_token_delta',weekly_used),
+        'current_run_id':run_id,'current_run_token_delta':run_used,
+        'current_run_input_tokens':(last_budget or {}).get('run_input_tokens',reported_sum(run_calls,'input_tokens')),
+        'current_run_output_tokens':(last_budget or {}).get('run_output_tokens',reported_sum(run_calls,'output_tokens')),
+        'current_run_cached_tokens':(last_budget or {}).get('run_cached_tokens',reported_sum(run_calls,'cached_tokens')),
+        'current_run_reasoning_tokens':(last_budget or {}).get('run_reasoning_tokens',reported_sum(run_calls,'reasoning_tokens')),
+        'usd_actual':reported_sum(week_calls,'actual_cost'),
+        'usd_estimated_or_reserved':reported_sum(week_calls,'usd_estimated_or_reserved'),
+        'usd_unknown_calls':sum(c.get('cost') is None for c in week_calls),
+        'emergency_usd_cap_per_run':ai.get('emergency_usd_cap',100)}
     model_names=sorted({c['model'] for c in calls})
     weekly=[];plan=next(iter(sorted(t.get('weekly_plans',[]),key=lambda x:x['week_start'],reverse=True)),None)
     if plan:
@@ -129,7 +163,7 @@ def projection(root,source='cloud'):
     weekly_plan={'plan':dict(plan) if plan else None,'slots':weekly}
     candidate_count=sum(p['inventory_class']=='production_candidate_inventory' for p in projects)
     cleared_count=sum(p['publishable'] for p in projects)
-    output={'origin':origin,'source':source,'status':'Paused' if settings.get('paused') else ('Degraded' if latest_error else 'Online'),'provider_status':'Degraded' if latest_error else 'Unknown','error':latest_error,'retry_count':retry_count,'recoverable':bool(latest_error and retry_count<3),'paused':bool(settings.get('paused')),'projects':projects,'inventory':{'production_candidate_inventory':candidate_count,'publish_cleared_inventory':cleared_count,'qualified_projects':candidate_count},'selected_project':selected['id'] if selected else None,'content_id':cid,'stages':[{'name':n,'label':l,'state':s} for n,l,s in stages],'previews':previews,'gate':gate,'weekly_plan':weekly_plan,'calls':calls,'journal':journal[:60],'memory':memory,'history':[dict(r,data=decode(r['data'])) for r in t.get('history',[])],'queue':t.get('queue',[]),'snapshots':[r for r in t.get('snapshots',[]) if decode(r.get('data',{})).get('source')==('mock' if source=='mock' else 'official')],'models':model_names,'limits':{k:ai.get(k) for k in ('daily_cost','weekly_cost','dry_run_total_cost','daily_tokens','weekly_tokens','timeout_seconds','maximum_attempts')},'controls':{'ai_enabled':config.get('ai_enabled',False),'discovery_enabled':config.get('public_collection',{}).get('enabled',False),'publishing_disabled':config.get('publishing_disabled',True),'autonomy':config.get('autonomy'),'local_only':True},'notices':[{'id':n['id'],'message':n['message'],'severity':n['severity']} for n in t.get('notices',[]) if not n.get('ack_at')],'runner':{'leases':t.get('leases',[]),'last_runs':t.get('runtime_runs',[])[-3:],'online_verified':False},'backups':[{'at':e['created_at'],'kind':e['kind']} for e in events if e['kind'] in ('backup_verified','restored_paused')][-5:]}
+    output={'origin':origin,'source':source,'status':'Paused' if settings.get('paused') else ('Degraded' if latest_error else 'Online'),'provider_status':'Degraded' if latest_error else 'Unknown','error':latest_error,'retry_count':retry_count,'recoverable':bool(latest_error and retry_count<3),'paused':bool(settings.get('paused')),'projects':projects,'inventory':{'production_candidate_inventory':candidate_count,'publish_cleared_inventory':cleared_count,'qualified_projects':candidate_count},'selected_project':selected['id'] if selected else None,'content_id':cid,'stages':[{'name':n,'label':l,'state':s} for n,l,s in stages],'previews':previews,'gate':gate,'weekly_plan':weekly_plan,'calls':calls,'token_budget':token_budget,'journal':journal[:60],'memory':memory,'history':[dict(r,data=decode(r['data'])) for r in t.get('history',[])],'queue':t.get('queue',[]),'snapshots':[r for r in t.get('snapshots',[]) if decode(r.get('data',{})).get('source')==('mock' if source=='mock' else 'official')],'models':model_names,'limits':{k:ai.get(k) for k in ('per_call_token_caps','per_slot_tokens','per_run_tokens','daily_tokens','weekly_tokens','per_run_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap','timeout_seconds','maximum_attempts')},'controls':{'ai_enabled':config.get('ai_enabled',False),'discovery_enabled':config.get('public_collection',{}).get('enabled',False),'publishing_disabled':config.get('publishing_disabled',True),'autonomy':config.get('autonomy'),'local_only':True},'notices':[{'id':n['id'],'message':n['message'],'severity':n['severity']} for n in t.get('notices',[]) if not n.get('ack_at')],'runner':{'leases':t.get('leases',[]),'last_runs':t.get('runtime_runs',[])[-3:],'online_verified':False},'backups':[{'at':e['created_at'],'kind':e['kind']} for e in events if e['kind'] in ('backup_verified','restored_paused')][-5:]}
     output['binding']=hashlib.sha256(json.dumps([source,settings.get('paused'),config],sort_keys=True).encode()).hexdigest()
     return clean(output),image_map
 

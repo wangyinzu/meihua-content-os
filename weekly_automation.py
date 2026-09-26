@@ -1,5 +1,5 @@
 """Resumable 7-day, primary-plus-backup production orchestration."""
-import argparse,json,os,subprocess
+import argparse,json,os,sqlite3,subprocess,uuid
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -16,13 +16,50 @@ TZ=ZoneInfo('Asia/Shanghai')
 TERMINAL=('needs_approval','ready_to_publish','rights_pending','production_complete')
 SUPPLY_WEEKDAY=3  # Thursday, datetime.weekday()
 PRODUCTION_WEEKDAYS={4,5,6}  # Friday through Sunday
-WEEKLY_BUDGET={'daily_cost':100,'weekly_cost':100,'dry_run_total_cost':100}
+TOKEN_BUDGET_VERSION=1
 
 def authorize_budget(root):
-    if os.environ.get('WEEKLY_PERIOD_BUDGET_100')!='1':raise ValueError('weekly_budget_authorization_required')
-    path=Path(root)/'live_ai'/'ai_config.json';config=json.loads(path.read_text(encoding='utf-8'))
-    config.update(WEEKLY_BUDGET);path.write_text(dump(config),encoding='utf-8')
-    return dict(WEEKLY_BUDGET)
+    path=Path(root)/'live_ai'/'ai_config.json';config=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    if config.get('token_budget_version')!=TOKEN_BUDGET_VERSION:
+        from ai_guardrails import derive_token_budgets
+        dbpath=Path(root)/'live_ai'/'content.sqlite';calls=[]
+        if dbpath.exists():
+            db=sqlite3.connect(dbpath.as_uri()+'?mode=ro',uri=True);db.row_factory=sqlite3.Row
+            try:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_calls'").fetchone():
+                    cols={r['name'] for r in db.execute('PRAGMA table_info(ai_calls)')}
+                    fields=[x for x in ('task','reserved_tokens') if x in cols]
+                    if len(fields)==2:
+                        usage_fields=[x for x in ('total_tokens','input_tokens','output_tokens') if x in cols]
+                        fields.extend(usage_fields)
+                        calls=[dict(r) for r in db.execute('SELECT '+','.join(fields)+" FROM ai_calls WHERE environment='production'")]
+            finally:db.close()
+        config.update(derive_token_budgets(calls));config['token_budget_version']=TOKEN_BUDGET_VERSION
+        legacy={k:config.get(k) for k in ('daily_cost','weekly_cost','dry_run_total_cost') if config.get(k) is not None}
+        if legacy:config.setdefault('legacy_usd_budget',legacy)
+        config.update(daily_cost=None,weekly_cost=None,dry_run_total_cost=None,usd_budget_mode='emergency_per_run')
+        config.setdefault('emergency_usd_cap',100)
+        path.parent.mkdir(parents=True,exist_ok=True);path.write_text(dump(config),encoding='utf-8')
+    return {k:config[k] for k in ('per_call_token_caps','per_slot_tokens','per_run_tokens','daily_tokens','weekly_tokens','per_run_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap')}
+
+def budget_snapshot(app,now,run_id):
+    from ai_guardrails import SHANGHAI
+    week_start=(now.astimezone(SHANGHAI).replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(days=now.astimezone(SHANGHAI).weekday())).astimezone(timezone.utc).isoformat()
+    run=app.db.execute('''SELECT COALESCE(SUM(COALESCE(c.total_tokens,c.input_tokens+c.output_tokens,c.reserved_tokens)),0),COUNT(*),COALESCE(SUM(COALESCE(c.cost,c.budget_cost,c.reserved_cost,0)),0),SUM(CASE WHEN d.cost_source='provider_reported_usd' THEN c.cost END),SUM(c.input_tokens),SUM(c.output_tokens),SUM(c.cached_tokens) FROM ai_calls c LEFT JOIN ai_call_details d ON d.call_id=c.id WHERE c.environment=? AND c.run_id=?''',(app.environment,run_id)).fetchone()
+    week=app.db.execute('''SELECT COALESCE(SUM(COALESCE(c.total_tokens,c.input_tokens+c.output_tokens,c.reserved_tokens)),0),COUNT(*),COALESCE(SUM(COALESCE(c.cost,c.budget_cost,c.reserved_cost,0)),0),SUM(CASE WHEN d.cost_source='provider_reported_usd' THEN c.cost END),SUM(c.input_tokens),SUM(c.output_tokens),SUM(c.cached_tokens) FROM ai_calls c LEFT JOIN ai_call_details d ON d.call_id=c.id WHERE c.environment=? AND c.at>=?''',(app.environment,week_start)).fetchone()
+    reasoning=app.db.execute('SELECT SUM(d.reasoning_tokens) FROM ai_call_details d JOIN ai_calls c ON c.id=d.call_id WHERE c.environment=? AND c.at>=?',(app.environment,week_start)).fetchone()[0]
+    run_reasoning=app.db.execute('SELECT SUM(d.reasoning_tokens) FROM ai_call_details d JOIN ai_calls c ON c.id=d.call_id WHERE c.environment=? AND c.run_id=?',(app.environment,run_id)).fetchone()[0]
+    cfg=json.loads((app.root/'ai_config.json').read_text(encoding='utf-8')) if (app.root/'ai_config.json').exists() else {}
+    run_delta=max(0,run[0]-getattr(app,'weekly_ai_tokens_at_start',0))
+    return {'run_id':run_id,'run_token_delta':run_delta,'run_calls':max(0,run[1]-getattr(app,'weekly_ai_calls_at_start',0)),'run_input_tokens':run[4],
+            'run_output_tokens':run[5],'run_cached_tokens':run[6],'run_reasoning_tokens':run_reasoning,
+            'weekly_token_delta':week[0],
+            'weekly_calls':week[1],'weekly_input_tokens':week[4],'weekly_output_tokens':week[5],
+            'weekly_cached_tokens':week[6],'weekly_reasoning_tokens':reasoning,
+            'run_usd_actual':run[3],'run_usd_estimated_or_reserved':run[2],
+            'weekly_usd_actual':week[3],'weekly_usd_estimated_or_reserved':week[2],
+            'run_tokens_limit':cfg.get('per_run_tokens'),'weekly_tokens_limit':cfg.get('weekly_tokens'),
+            'emergency_usd_cap':cfg.get('emergency_usd_cap',100),'publishing_disabled':True}
 
 def schema(app):
     app.db.executescript('''
@@ -115,7 +152,9 @@ def run(root,now=None,producer=produce,persist=True):
     now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai')
     try:
         from model_adapter import schema as ai_schema
-        ai_schema(app);schema(app);app.weekly_ai_calls_at_start=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=?',(app.environment,)).fetchone()[0];plan=active(app)
+        ai_schema(app);schema(app);app.ai_run_id=os.environ.get('GITHUB_RUN_ID') or f'weekly-{uuid.uuid4().hex}'
+        app.weekly_ai_calls_at_start=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,app.ai_run_id)).fetchone()[0]
+        app.weekly_ai_tokens_at_start=app.db.execute('SELECT COALESCE(SUM(COALESCE(total_tokens,input_tokens+output_tokens,reserved_tokens)),0) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,app.ai_run_id)).fetchone()[0];plan=active(app)
         if not plan:return {'state':'no_active_plan'}
         results=[]
         for slot in app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall():
@@ -144,7 +183,7 @@ def run(root,now=None,producer=produce,persist=True):
             if persist:
                 GitHubBranchStore().save(export_state(root));notify_projection()
         state,done,failed=refresh(app,plan['id'])
-        with app.db:app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'publishing_disabled':True})
+        with app.db:app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'ai_budget':budget_snapshot(app,now,app.ai_run_id),'publishing_disabled':True})
         return {'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'results':results,'publishing_disabled':True}
     finally:
         app.close()

@@ -8,50 +8,47 @@ from upstream_errors import SupplierUpstreamError
 
 
 class BudgetResumeTests(UpstreamTests):
-    def test_temporary_twenty_five_requires_explicit_flag(self):
-        ResponsesAdapter(self.app)
-        p={'now':self.now,'estimated_cost':1.5}
-        cfg=dict(self.config,dry_run_total_cost=25,daily_cost=25,weekly_cost=25)
-        with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,cfg)
-        with patch.dict('os.environ',{'NINE_IMAGE_PERIOD_BUDGET_25':'1'}):
-            check_budget(self.app,p,cfg)
-            with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,dict(cfg,dry_run_total_cost=25.01))
-    def test_six_project_budget_requires_exact_authorization(self):
-        ResponsesAdapter(self.app)
-        p={'now':self.now,'estimated_cost':1.5}
-        cfg=dict(self.config,dry_run_total_cost=63,daily_cost=42,weekly_cost=63)
-        with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,cfg)
-        with patch.dict('os.environ',{'SIX_PROJECT_PERIOD_BUDGET_63':'1'}):check_budget(self.app,p,cfg)
-    def test_weekly_hundred_dollar_budget_requires_exact_authorization(self):
-        ResponsesAdapter(self.app)
-        p={'now':self.now,'estimated_cost':1.5}
-        cfg=dict(self.config,dry_run_total_cost=100,daily_cost=100,weekly_cost=100)
-        with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,cfg)
-        with patch.dict('os.environ',{'WEEKLY_PERIOD_BUDGET_100':'1'}):
-            check_budget(self.app,p,cfg)
-            with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,dict(cfg,dry_run_total_cost=100.01))
-    def test_budget_guard_logs_reason_cost_limit_and_run_call_delta(self):
+    def token_config(self,**updates):
+        cfg=dict(ResponsesAdapter(self.app).config,per_run_tokens=100000,per_slot_tokens=100000,
+                 weekly_tokens=200000,per_run_call_limit=30,per_slot_call_limit=15,
+                 weekly_call_limit=210,emergency_usd_cap=100)
+        cfg.update(updates);return cfg
+    def test_normal_token_budget_ignores_historical_lifetime_usd_reservations(self):
+        ResponsesAdapter(self.app);self.app.ai_run_id='run-new'
+        self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            ('old',self.now.isoformat(),'production','openai_compatible','main','editor','old','failed',100,40))
+        self.app.db.commit()
+        p={'now':self.now,'estimated_cost':1.5,'estimated_total_tokens':1000,'run_id':'run-new','slot_key':None}
+        check_budget(self.app,p,self.token_config(weekly_tokens=1000000))
+    def test_token_run_guard_and_emergency_usd_guard_are_independent(self):
+        ResponsesAdapter(self.app);self.app.ai_run_id='run-new'
+        p={'now':self.now,'estimated_cost':1.5,'estimated_total_tokens':101,'run_id':'run-new','slot_key':None}
+        with self.assertRaisesRegex(GuardBlocked,'token_budget_run'):
+            check_budget(self.app,p,self.token_config(per_run_tokens=100))
+        with self.assertRaisesRegex(GuardBlocked,'emergency_usd_cap'):
+            check_budget(self.app,dict(p,estimated_total_tokens=1),self.token_config(emergency_usd_cap=1))
+    def test_budget_guard_logs_reason_token_limits_and_run_call_delta(self):
         import json
         from datetime import timedelta
         from ai_guardrails import schema
         schema(self.app)
         ResponsesAdapter(self.app)
-        self.app.weekly_ai_calls_at_start=1
+        self.app.ai_run_id='run-test';self.app.weekly_ai_calls_at_start=0
         self.app.weekly_slot_context={'plan_id':'week-test','role':'primary','project_id':'project-test'}
         self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?)',
             ('old',(self.now-timedelta(days=14)).isoformat(),'production','openai_compatible','main','editor','old','failed',1,100))
         self.app.db.commit()
-        cfg=dict(self.config,dry_run_total_cost=100,daily_cost=100,weekly_cost=100)
+        cfg=self.token_config(per_run_tokens=1,daily_tokens=1,weekly_tokens=100000,per_slot_tokens=100000,per_call_token_caps={'editor':100000})
         (self.app.root/'ai_config.json').write_text(json.dumps(cfg))
-        with patch.dict('os.environ',{'WEEKLY_PERIOD_BUDGET_100':'1','GITHUB_RUN_ID':'run-test'}):
-            with self.assertRaisesRegex(GuardBlocked,'budget_blocked_total'):
+        with patch.dict('os.environ',{'GITHUB_RUN_ID':'run-test'}):
+            with self.assertRaisesRegex(GuardBlocked,'token_budget_run'):
                 ResponsesAdapter(self.app,transport=lambda *_:self.fail('provider must not be called')).call('editor','main',{},self.now,'JSON')
         row=self.app.db.execute('SELECT reason,context FROM ai_guard_events').fetchone()
         context=json.loads(row['context'])
-        self.assertEqual(row['reason'],'budget_blocked_total')
-        self.assertEqual((context['cumulative_cost_or_reservation'],context['budget_limit']), (100,100))
-        self.assertEqual((context['unknown_cost_calls'],context['unaccounted_cost_calls']), (1,0))
-        self.assertEqual((context['ai_calls_total'],context['ai_calls_delta']), (1,0))
+        self.assertEqual(row['reason'],'token_budget_run')
+        self.assertEqual((context['run_tokens'],context['run_token_limit']), (0,1))
+        self.assertEqual((context['unknown_cost_calls'],context['unaccounted_cost_calls']), (0,0))
+        self.assertEqual((context['ai_calls_total'],context['ai_calls_delta']), (0,0))
         self.assertEqual(context['run_id'],'run-test');self.assertEqual(context['slot']['project_id'],'project-test')
         self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM ai_calls').fetchone()[0],1)
     def test_provider_reported_cost_releases_reservation_only_after_settlement(self):
@@ -76,6 +73,33 @@ class BudgetResumeTests(UpstreamTests):
         self.assertEqual(row['cost'],None);self.assertEqual(row['reserved_cost'],None)
         self.assertEqual(row['budget_cost'],1.5);self.assertEqual(row['state'],'completed')
         self.assertEqual(usage(self.app,self.now)['day']['budget_cost'],1.5)
+    def test_provider_usage_fields_are_persisted_only_when_reported(self):
+        def reply(*_):return {'status':'completed','usage':{'input_tokens':10,'output_tokens':5,'total_tokens':15,
+            'input_tokens_details':{'cached_tokens':2},'output_tokens_details':{'reasoning_tokens':1}},
+            'output':[{'type':'message','content':[{'type':'output_text','text':'{"ok":true}'}]}]}
+        adapter=ResponsesAdapter(self.app,transport=reply);adapter.config['maximum_attempts']=1
+        adapter.call('editor','main',{},self.now,'JSON')
+        row=self.app.db.execute('SELECT input_tokens,output_tokens,total_tokens,cached_tokens FROM ai_calls').fetchone()
+        detail=self.app.db.execute('SELECT reasoning_tokens FROM ai_call_details').fetchone()
+        self.assertEqual(tuple(row),(10,5,15,2));self.assertEqual(detail['reasoning_tokens'],1)
+        missing=ResponsesAdapter(self.app,transport=lambda *_:{'status':'completed','output':[],'usage':{}})
+        missing.config['maximum_attempts']=1
+        # Invalid output still records its returned usage as absent, without invented totals.
+        with self.assertRaises(AIUnavailable):missing.call('editor','main',{'new':1},self.now,'JSON')
+        row=self.app.db.execute('SELECT input_tokens,output_tokens,total_tokens,cached_tokens FROM ai_calls ORDER BY at DESC LIMIT 1').fetchone()
+        self.assertEqual(tuple(row),(None,None,None,None))
+    def test_weekly_and_slot_token_and_call_caps(self):
+        ResponsesAdapter(self.app);self.app.ai_run_id='fresh-run';slot='week-test|2026-09-28|primary'
+        self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,run_id,slot_key,total_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            ('old-week',self.now.isoformat(),'production','openai_compatible','main','editor','x','completed',200000,40,'old-run',slot,200000))
+        self.app.db.commit()
+        p={'now':self.now,'estimated_cost':1.5,'estimated_total_tokens':1,'run_id':'fresh-run','slot_key':slot}
+        with self.assertRaisesRegex(GuardBlocked,'token_budget_week'):
+            check_budget(self.app,p,self.token_config(weekly_tokens=200000))
+        with self.assertRaisesRegex(GuardBlocked,'call_limit_slot'):
+            check_budget(self.app,p,self.token_config(weekly_tokens=1000000,per_slot_tokens=1000000,per_slot_call_limit=1))
+        with self.assertRaisesRegex(GuardBlocked,'call_limit_week'):
+            check_budget(self.app,p,self.token_config(weekly_tokens=1000000,per_slot_tokens=1000000,weekly_call_limit=1))
     def test_legacy_completed_calls_migrate_without_erasing_unknown_actual_cost(self):
         from model_adapter import schema
         self.app.db.executescript('''CREATE TABLE ai_calls(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,state TEXT NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost REAL,reserved_tokens INTEGER NOT NULL,reserved_cost REAL,error_code TEXT);
@@ -154,35 +178,20 @@ class BudgetResumeTests(UpstreamTests):
             self.assertTrue(p.startswith('original'))
             for phrase in ('never claim authorization','explicit source prohibitions','paid-use restrictions','takedown','Keep attribution and source_url unchanged','platforms must be an empty object'):
                 self.assertIn(phrase,p)
-    def test_default_five_and_explicit_ten(self):
+    def test_emergency_usd_guard_replaces_cumulative_reservation_admission(self):
         def fail():raise SupplierUpstreamError()
         with self.assertRaises(AIUnavailable):self.invoke(fail)
-        p={'now':datetime.now(timezone.utc),'estimated_cost':1.5}
-        with self.assertRaisesRegex(GuardBlocked,'budget_blocked'):check_budget(self.app,p,self.config)
-        config=dict(self.config,dry_run_total_cost=10,daily_cost=10,weekly_cost=10)
-        check_budget(self.app,p,config)
-        with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):
-            check_budget(self.app,p,dict(config,dry_run_total_cost=21))
-        p['estimated_cost']=6
-        with self.assertRaisesRegex(GuardBlocked,'budget_blocked'):check_budget(self.app,p,config)
-    def test_cumulative_change_preserves_other_guardrails(self):
-        from live_ai_dry_run import authorized_budget_config
-        original={'dry_run_total_cost':10,'daily_cost':10,'weekly_cost':10,'maximum_attempts':1,'supplier_enforced_total_usd':5}
-        revised=authorized_budget_config(original,20)
-        self.assertEqual(revised['dry_run_total_cost'],20)
-        self.assertEqual(original['dry_run_total_cost'],10)
-        self.assertEqual({k:v for k,v in revised.items() if k!='dry_run_total_cost'},
-                         {k:v for k,v in original.items() if k!='dry_run_total_cost'})
-    def test_twenty_cap_preserves_prior_reservations(self):
-        ResponsesAdapter(self.app)
+        p={'now':datetime.now(timezone.utc),'estimated_cost':1.5,'estimated_total_tokens':1,'run_id':self.app.ai_run_id,'slot_key':None}
+        check_budget(self.app,p,self.token_config())
+        with self.assertRaisesRegex(GuardBlocked,'emergency_usd_cap'):
+            check_budget(self.app,dict(p,estimated_cost=101),self.token_config())
+    def test_legacy_reservation_is_not_a_lifetime_token_guard(self):
+        ResponsesAdapter(self.app);self.app.ai_run_id='fresh-run'
         self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?)',
-            ('prior',self.now.isoformat(),'production','openai_compatible','main','editor','x','unknown',1,10))
+            ('old',self.now.isoformat(),'production','openai_compatible','main','editor','x','failed',500000,40))
         self.app.db.commit()
-        config=dict(self.config,dry_run_total_cost=20,daily_cost=20,weekly_cost=20)
-        p={'now':self.now,'estimated_cost':10}
-        check_budget(self.app,p,config)
-        p['estimated_cost']=10.01
-        with self.assertRaisesRegex(GuardBlocked,'budget_blocked'):check_budget(self.app,p,config)
+        p={'now':self.now,'estimated_cost':1.5,'estimated_total_tokens':1,'run_id':'fresh-run','slot_key':None}
+        check_budget(self.app,p,self.token_config(weekly_tokens=1000000))
     def test_appearance_only_edits_reuse_evidence(self):
         import json,copy
         from pathlib import Path

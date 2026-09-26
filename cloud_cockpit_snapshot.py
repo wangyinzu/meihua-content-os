@@ -74,7 +74,7 @@ def build():
                      'level':'Healthy' if len(inventory)>=30 else ('Low' if len(inventory)>=15 else 'Critical')}
  state['origin']['kind']='cloud_live';state['origin']['label']='云端持久化记录';state['origin']['writable']=False
  # Drop private execution payloads; keep presentation fields only.
- allowed='id at model task task_type state error_code input_tokens output_tokens reasoning_tokens reasoning_effort latency_ms reserved_cost actual_cost fallback attempt'.split()
+ allowed='id at model task task_type state error_code input_tokens output_tokens total_tokens cached_tokens reasoning_tokens reasoning_effort latency_ms reserved_tokens reserved_cost budget_cost actual_cost estimated_cost usd_estimated_or_reserved run_id slot_key fallback attempt'.split()
  state['calls']=[{k:c[k] for k in allowed if k in c} for c in state['calls']]
  for p in state['projects']:
   p['facts']=[{k:f[k] for k in ('value','verified','source') if k in f} for f in p['facts']]
