@@ -18,9 +18,27 @@ class GuardBlocked(RuntimeError):pass
 
 def schema(app):
     app.db.executescript('''
-    CREATE TABLE IF NOT EXISTS ai_guard_events(id INTEGER PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,task_type TEXT NOT NULL,reason TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS ai_guard_events(id INTEGER PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,task_type TEXT NOT NULL,reason TEXT NOT NULL,context TEXT NOT NULL DEFAULT '{}');
     CREATE TABLE IF NOT EXISTS ai_call_admission(call_id TEXT PRIMARY KEY,cache_key TEXT NOT NULL,content_id TEXT NOT NULL,input_version TEXT NOT NULL,task_type TEXT NOT NULL,trigger_source TEXT NOT NULL,manual_override INTEGER NOT NULL,force_regenerate INTEGER NOT NULL,estimated_input_tokens INTEGER NOT NULL,max_output_tokens INTEGER NOT NULL,max_cost REAL NOT NULL,estimated_cost REAL NOT NULL,upgrade_reason TEXT,result TEXT);
     ''')
+    if 'context' not in {r['name'] for r in app.db.execute('PRAGMA table_info(ai_guard_events)')}:
+        app.db.execute("ALTER TABLE ai_guard_events ADD COLUMN context TEXT NOT NULL DEFAULT '{}'")
+
+
+def log_guard_event(app,task,reason,config=None):
+    totals=app.db.execute('SELECT COUNT(*),COALESCE(SUM(COALESCE(cost,budget_cost,reserved_cost,0)),0),COALESCE(SUM(cost),0),COALESCE(SUM(budget_cost),0),COALESCE(SUM(reserved_cost),0),SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END),SUM(CASE WHEN cost IS NULL AND budget_cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE environment=?',(app.environment,)).fetchone()
+    calls=totals[0];baseline=getattr(app,'weekly_ai_calls_at_start',calls)
+    slot=getattr(app,'weekly_slot_context',{})
+    context={'guard_type':'budget' if reason.startswith(('budget_','rate_limit_','remaining_budget_','invalid_dry_run_')) else 'admission',
+             'cumulative_cost_or_reservation':totals[1],'known_actual_cost':totals[2],
+             'settled_budget_estimate':totals[3],'active_reservations':totals[4],
+             'unknown_cost_calls':totals[5] or 0,'unaccounted_cost_calls':totals[6] or 0,
+             'budget_limit':(config or {}).get('dry_run_total_cost'),
+             'ai_calls_total':calls,'ai_calls_delta':calls-baseline,
+             'run_id':os.environ.get('GITHUB_RUN_ID'),'slot':slot}
+    with app.db:
+        app.db.execute('INSERT INTO ai_guard_events(at,environment,task_type,reason,context) VALUES(?,?,?,?,?)',
+                       (utcnow(),app.environment,task,reason,dump(context)))
 
 
 def number(name,default,integer=False):
@@ -100,7 +118,7 @@ def plan(app,task,tier,provider,model,instruction,context,images,config,options)
                 'estimated_input_tokens':estimate,'max_output_tokens':output_limit,'max_cost':per_call,'estimated_cost':estimated_cost,
                 'upgrade_reason':options.get('upgrade_reason'),'now':now}
     except GuardBlocked as exc:
-        with app.db:app.db.execute('INSERT INTO ai_guard_events(at,environment,task_type,reason) VALUES(?,?,?,?)',(utcnow(),app.environment,task,str(exc)))
+        log_guard_event(app,task,str(exc),config)
         raise
 
 
@@ -108,13 +126,15 @@ def cached(app,p):
     row=app.db.execute('SELECT c.id,c.state,a.result FROM ai_call_admission a JOIN ai_calls c ON c.id=a.call_id WHERE a.cache_key=? ORDER BY c.at DESC LIMIT 1',(p['cache_key'],)).fetchone()
     if not row:return None
     if row['state']=='completed' and row['result'] and not p['force_regenerate']:return json.loads(row['result']),[row['id']]
-    if row['state']!='completed' and not p['force_regenerate']:raise GuardBlocked('prior_call_failed_or_unknown')
+    if row['state']!='completed' and not p['force_regenerate']:
+        log_guard_event(app,p['task_type'],'prior_call_failed_or_unknown')
+        raise GuardBlocked('prior_call_failed_or_unknown')
     return None
 
 
 def check_budget(app,p,config):
     total_cap=config.get('dry_run_total_cost',5)
-    authorized_cap=63 if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_63')=='1' else 25 if os.environ.get("NINE_IMAGE_PERIOD_BUDGET_25")=="1" else 20
+    authorized_cap=100 if os.environ.get('WEEKLY_PERIOD_BUDGET_100')=='1' else 63 if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_63')=='1' else 25 if os.environ.get("NINE_IMAGE_PERIOD_BUDGET_25")=="1" else 20
     if type(total_cap) not in (int,float) or not math.isfinite(total_cap) or not 0<total_cap<=authorized_cap:
         raise GuardBlocked('invalid_dry_run_total_budget')
     now=p['now'];local=now.astimezone(SHANGHAI)
@@ -126,10 +146,10 @@ def check_budget(app,p,config):
     for name in ('day','week'):
         cap=config.get('daily_cost' if name=='day' else 'weekly_cost')
         if type(cap) not in (int,float) or not math.isfinite(cap) or not 0<cap<=total_cap:raise GuardBlocked('remaining_budget_unknown')
-        spent=app.db.execute('SELECT SUM(COALESCE(cost,reserved_cost,0)),SUM(CASE WHEN cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts[name].isoformat())).fetchone()
+        spent=app.db.execute('SELECT SUM(COALESCE(cost,budget_cost,reserved_cost,0)),SUM(CASE WHEN cost IS NULL AND budget_cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts[name].isoformat())).fetchone()
         if spent[1] or (spent[0] or 0)+p['estimated_cost']>cap:raise GuardBlocked('budget_blocked_'+name)
     # This dry-run allocation is cumulative, not reset by day/week boundaries.
-    total=app.db.execute('SELECT SUM(COALESCE(cost,reserved_cost,0)),SUM(CASE WHEN cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE environment=?',(app.environment,)).fetchone()
+    total=app.db.execute('SELECT SUM(COALESCE(cost,budget_cost,reserved_cost,0)),SUM(CASE WHEN cost IS NULL AND budget_cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE environment=?',(app.environment,)).fetchone()
     if total[1] or (total[0] or 0)+p['estimated_cost']>total_cap:raise GuardBlocked('budget_blocked_total')
 
 

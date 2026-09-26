@@ -20,11 +20,17 @@ class AIBudgetExceeded(AIUnavailable): pass
 
 def schema(app):
     app.db.executescript('''
-    CREATE TABLE IF NOT EXISTS ai_calls(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,state TEXT NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost REAL,reserved_tokens INTEGER NOT NULL,reserved_cost REAL,error_code TEXT);
+    CREATE TABLE IF NOT EXISTS ai_calls(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,state TEXT NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost REAL,reserved_tokens INTEGER NOT NULL,reserved_cost REAL,error_code TEXT,budget_cost REAL);
     CREATE TABLE IF NOT EXISTS ai_decisions(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,input_refs TEXT NOT NULL,result TEXT NOT NULL,call_ids TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ai_runs(key TEXT PRIMARY KEY,at TEXT NOT NULL,state TEXT NOT NULL,decision_id TEXT,error_code TEXT);
     CREATE TABLE IF NOT EXISTS ai_call_details(call_id TEXT PRIMARY KEY,base_url TEXT NOT NULL,reasoning_effort TEXT,reasoning_tokens INTEGER,latency_ms INTEGER,attempt INTEGER NOT NULL,fallback INTEGER NOT NULL,cost_source TEXT,response_id TEXT);
     ''')
+    if 'budget_cost' not in {r['name'] for r in app.db.execute('PRAGMA table_info(ai_calls)')}:
+        app.db.execute('ALTER TABLE ai_calls ADD COLUMN budget_cost REAL')
+    with app.db:
+        app.db.execute('''UPDATE ai_calls SET budget_cost=reserved_cost,reserved_cost=NULL
+            WHERE cost IS NULL AND reserved_cost IS NOT NULL
+              AND (state='completed' OR id IN (SELECT call_id FROM ai_call_details WHERE cost_source IS NOT NULL))''')
 
 
 def settings(app):
@@ -51,7 +57,7 @@ def usage(app, now):
     result = {}
     for name,start in [('day',now.replace(hour=0,minute=0,second=0,microsecond=0)),
                        ('week',(now-timedelta(days=now.weekday())).replace(hour=0,minute=0,second=0,microsecond=0))]:
-        rows = [dict(r) for r in app.db.execute('SELECT provider,model,task,COUNT(*) calls,SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,SUM(cost) known_cost,SUM(COALESCE(input_tokens+output_tokens,reserved_tokens)) budget_tokens,SUM(COALESCE(cost,reserved_cost,0)) budget_cost,SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END) unknown_cost_calls FROM ai_calls WHERE at>=? AND environment=? GROUP BY provider,model,task',(iso(start),app.environment))]
+        rows = [dict(r) for r in app.db.execute('SELECT provider,model,task,COUNT(*) calls,SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,SUM(cost) known_cost,SUM(COALESCE(input_tokens+output_tokens,reserved_tokens)) budget_tokens,SUM(COALESCE(cost,budget_cost,reserved_cost,0)) budget_cost,SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END) unknown_cost_calls FROM ai_calls WHERE at>=? AND environment=? GROUP BY provider,model,task',(iso(start),app.environment))]
         result[name] = {'groups':rows,'budget_tokens':sum(r['budget_tokens'] or 0 for r in rows),
                         'budget_cost':sum(r['budget_cost'] or 0 for r in rows),
                         'unknown_cost_calls':sum(r['unknown_cost_calls'] for r in rows)}
@@ -166,9 +172,14 @@ class ResponsesAdapter:
                     if stat[0]+reserve>token_limit*fraction:raise AIBudgetExceeded('token_budget_exceeded')
                     if cost_limit is not None and (reserve_cost is None or stat[2] or stat[1]+reserve_cost>cost_limit*fraction):
                         raise AIBudgetExceeded('cost_budget_exceeded_or_unknown_price')
-                self.app.db.execute('INSERT INTO ai_calls VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,NULL)',(cid,iso(now),self.app.environment,provider,model,task,digest(context),'inflight',reserve,reserve_cost))
+                self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,input_tokens,output_tokens,cost,reserved_tokens,reserved_cost,error_code,budget_cost) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,NULL,NULL)',(cid,iso(now),self.app.environment,provider,model,task,digest(context),'inflight',reserve,reserve_cost))
                 self.app.db.commit()
-            except Exception:self.app.db.rollback();raise
+            except Exception as exc:
+                self.app.db.rollback()
+                if admission and isinstance(exc,GuardBlocked):
+                    from ai_guardrails import log_guard_event
+                    log_guard_event(self.app,admission['task_type'],str(exc),self.config)
+                raise
             call_ids.append(cid)
             effort=self.config.get('reasoning_effort',{}).get(tier)
             self.request_reasoning_effort=effort
@@ -183,14 +194,14 @@ class ResponsesAdapter:
                 u=result.get('usage') or {};it=u.get('input_tokens');ot=u.get('output_tokens')
                 if type(it) is not int or type(ot) is not int or it<0 or ot<0:it=ot=None
                 cost=(it*price['input']+ot*price['output'])/1e6 if price and it is not None else None
-                cost_source='configured_rate_estimate' if cost is not None else 'unknown'
+                cost_source='configured_rate_estimate' if cost is not None else 'conservative_reservation_ceiling'
                 billed=result.get('cost_usd')
                 if type(billed) in (int,float) and math.isfinite(billed) and billed>=0:
                     cost=billed;cost_source='provider_reported_usd'
                 rt=(u.get('output_tokens_details') or {}).get('reasoning_tokens')
                 if type(rt) is not int or rt<0:rt=None
                 with self.app.db:self.app.db.execute('UPDATE ai_call_details SET reasoning_tokens=?,latency_ms=?,cost_source=? WHERE call_id=?',(rt,elapsed,cost_source,cid))
-                with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="received",input_tokens=?,output_tokens=?,cost=? WHERE id=?',(it,ot,cost,cid))
+                with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="received",input_tokens=?,output_tokens=?,cost=?,budget_cost=CASE WHEN ? IS NULL THEN reserved_cost ELSE NULL END,reserved_cost=NULL WHERE id=?',(it,ot,cost,cost,cid))
                 if admission and ((cost is not None and cost>admission['max_cost']) or (it is not None and it>admission['estimated_input_tokens']) or (ot is not None and ot>admission['max_output_tokens'])):raise AIUnavailable('returned_usage_exceeds_guard')
                 if is_upstream_failure(result):raise SupplierUpstreamError()
                 if result.get('status')!='completed':raise AIUnavailable('model_response_incomplete')
@@ -205,7 +216,8 @@ class ResponsesAdapter:
             except Exception as exc:
                 with self.app.db:self.app.db.execute('UPDATE ai_call_details SET latency_ms=? WHERE call_id=?',(round((time.monotonic()-started)*1000),cid))
                 code='upstream_error' if isinstance(exc,SupplierUpstreamError) else (str(exc) if isinstance(exc,AIUnavailable) and str(exc) else (('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__)))
-                with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=? WHERE id=?',(code,cid))
+                not_sent=isinstance(exc,AIUnavailable) and code in ('cloud_ai_disabled','invalid_https_base_url','pending_ai_credentials')
+                with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=?,reserved_cost=CASE WHEN ? THEN NULL ELSE reserved_cost END WHERE id=?',(code,int(not_sent),cid))
                 if isinstance(exc,SupplierUpstreamError):
                     if upstream_retries>=2 or attempt+1>=attempt_limit:raise AIUnavailable(code) from None
                     upstream_model=model
@@ -223,7 +235,7 @@ class ResponsesAdapter:
 def usage_totals(app,now,period):
     start=now.replace(hour=0,minute=0,second=0,microsecond=0)
     if period=='week':start-=timedelta(days=now.weekday())
-    r=app.db.execute('SELECT COALESCE(SUM(COALESCE(input_tokens+output_tokens,reserved_tokens)),0),COALESCE(SUM(COALESCE(cost,reserved_cost,0)),0),SUM(CASE WHEN cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE at>=? AND environment=?',(iso(start),app.environment)).fetchone()
+    r=app.db.execute('SELECT COALESCE(SUM(COALESCE(input_tokens+output_tokens,reserved_tokens)),0),COALESCE(SUM(COALESCE(cost,budget_cost,reserved_cost,0)),0),SUM(CASE WHEN cost IS NULL AND budget_cost IS NULL AND reserved_cost IS NULL THEN 1 ELSE 0 END) FROM ai_calls WHERE at>=? AND environment=?',(iso(start),app.environment)).fetchone()
     return r[0],r[1],r[2] or 0
 
 

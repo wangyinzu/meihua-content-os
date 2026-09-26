@@ -30,7 +30,7 @@ jobs:
       MODEL_FAST: gpt-5.6-sol
       MODEL_MAIN: gpt-5.6-sol
       MODEL_REASONING: gpt-6-astra
-      NINE_IMAGE_PERIOD_BUDGET_25: '1'
+      WEEKLY_PERIOD_BUDGET_100: '1'
       AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[{"weekdays":[1,2,3,4,5,6,7],"start":"08:45","end":"12:15"}],"weekly":[],"monthly":[]}'
       MAX_AI_CALLS_PER_HOUR: '10'
       MAX_AI_CALLS_PER_DAY: '30'
@@ -73,6 +73,9 @@ jobs:
           production_day=datetime.now(timezone.utc).astimezone(ZoneInfo('Asia/Shanghai')).weekday() in (4,5,6)
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('active='+('true' if active and production_day else 'false')+'\n')
           PY
+      - name: Apply authorized Weekly AI budget
+        if: steps.checkpoint.outputs.active == 'true'
+        run: python -c "from pathlib import Path;from weekly_automation import authorize_budget;print(authorize_budget(Path('runtime')))"
       - name: Persist inventory and plan before AI
         if: steps.autonomy.outputs.enabled == 'true'
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"

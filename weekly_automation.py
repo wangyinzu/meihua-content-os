@@ -16,6 +16,13 @@ TZ=ZoneInfo('Asia/Shanghai')
 TERMINAL=('needs_approval','ready_to_publish','rights_pending','production_complete')
 SUPPLY_WEEKDAY=3  # Thursday, datetime.weekday()
 PRODUCTION_WEEKDAYS={4,5,6}  # Friday through Sunday
+WEEKLY_BUDGET={'daily_cost':100,'weekly_cost':100,'dry_run_total_cost':100}
+
+def authorize_budget(root):
+    if os.environ.get('WEEKLY_PERIOD_BUDGET_100')!='1':raise ValueError('weekly_budget_authorization_required')
+    path=Path(root)/'live_ai'/'ai_config.json';config=json.loads(path.read_text(encoding='utf-8'))
+    config.update(WEEKLY_BUDGET);path.write_text(dump(config),encoding='utf-8')
+    return dict(WEEKLY_BUDGET)
 
 def schema(app):
     app.db.executescript('''
@@ -107,11 +114,13 @@ def notify_projection():
 def run(root,now=None,producer=produce,persist=True):
     now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai')
     try:
-        schema(app);plan=active(app)
+        from model_adapter import schema as ai_schema
+        ai_schema(app);schema(app);app.weekly_ai_calls_at_start=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=?',(app.environment,)).fetchone()[0];plan=active(app)
         if not plan:return {'state':'no_active_plan'}
         results=[]
         for slot in app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall():
             if slot['status'] in TERMINAL:continue
+            app.weekly_slot_context={'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id']}
             if os.environ.get('GITHUB_ACTIONS')=='true':
                 try:
                     from cloud_control_gate import admit

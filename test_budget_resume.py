@@ -3,7 +3,7 @@ from unittest.mock import patch
 from datetime import datetime,timezone
 from test_upstream_errors import UpstreamTests
 from ai_guardrails import check_budget,GuardBlocked
-from model_adapter import ResponsesAdapter,AIUnavailable
+from model_adapter import ResponsesAdapter,AIUnavailable,usage
 from upstream_errors import SupplierUpstreamError
 
 
@@ -22,6 +22,68 @@ class BudgetResumeTests(UpstreamTests):
         cfg=dict(self.config,dry_run_total_cost=63,daily_cost=42,weekly_cost=63)
         with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,cfg)
         with patch.dict('os.environ',{'SIX_PROJECT_PERIOD_BUDGET_63':'1'}):check_budget(self.app,p,cfg)
+    def test_weekly_hundred_dollar_budget_requires_exact_authorization(self):
+        ResponsesAdapter(self.app)
+        p={'now':self.now,'estimated_cost':1.5}
+        cfg=dict(self.config,dry_run_total_cost=100,daily_cost=100,weekly_cost=100)
+        with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,cfg)
+        with patch.dict('os.environ',{'WEEKLY_PERIOD_BUDGET_100':'1'}):
+            check_budget(self.app,p,cfg)
+            with self.assertRaisesRegex(GuardBlocked,'invalid_dry_run_total_budget'):check_budget(self.app,p,dict(cfg,dry_run_total_cost=100.01))
+    def test_budget_guard_logs_reason_cost_limit_and_run_call_delta(self):
+        import json
+        from datetime import timedelta
+        from ai_guardrails import schema
+        schema(self.app)
+        ResponsesAdapter(self.app)
+        self.app.weekly_ai_calls_at_start=1
+        self.app.weekly_slot_context={'plan_id':'week-test','role':'primary','project_id':'project-test'}
+        self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            ('old',(self.now-timedelta(days=14)).isoformat(),'production','openai_compatible','main','editor','old','failed',1,100))
+        self.app.db.commit()
+        cfg=dict(self.config,dry_run_total_cost=100,daily_cost=100,weekly_cost=100)
+        (self.app.root/'ai_config.json').write_text(json.dumps(cfg))
+        with patch.dict('os.environ',{'WEEKLY_PERIOD_BUDGET_100':'1','GITHUB_RUN_ID':'run-test'}):
+            with self.assertRaisesRegex(GuardBlocked,'budget_blocked_total'):
+                ResponsesAdapter(self.app,transport=lambda *_:self.fail('provider must not be called')).call('editor','main',{},self.now,'JSON')
+        row=self.app.db.execute('SELECT reason,context FROM ai_guard_events').fetchone()
+        context=json.loads(row['context'])
+        self.assertEqual(row['reason'],'budget_blocked_total')
+        self.assertEqual((context['cumulative_cost_or_reservation'],context['budget_limit']), (100,100))
+        self.assertEqual((context['unknown_cost_calls'],context['unaccounted_cost_calls']), (1,0))
+        self.assertEqual((context['ai_calls_total'],context['ai_calls_delta']), (1,0))
+        self.assertEqual(context['run_id'],'run-test');self.assertEqual(context['slot']['project_id'],'project-test')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM ai_calls').fetchone()[0],1)
+    def test_provider_reported_cost_releases_reservation_only_after_settlement(self):
+        def reply(*_):return {'status':'completed','usage':{'input_tokens':10,'output_tokens':5},'cost_usd':0.02,
+            'output':[{'type':'message','content':[{'type':'output_text','text':'{"ok":true}'}]}]}
+        adapter=ResponsesAdapter(self.app,transport=reply)
+        adapter.config['maximum_attempts']=1
+        adapter.call('editor','main',{},self.now,'JSON')
+        row=self.app.db.execute('SELECT cost,budget_cost,reserved_cost,state FROM ai_calls').fetchone()
+        self.assertEqual((row['cost'],row['budget_cost'],row['reserved_cost'],row['state']),(0.02,None,None,'completed'))
+    def test_preflight_failure_releases_reservation_before_provider_request(self):
+        adapter=ResponsesAdapter(self.app,transport=lambda *_: (_ for _ in ()).throw(AIUnavailable('pending_ai_credentials')))
+        with self.assertRaisesRegex(AIUnavailable,'pending_ai_credentials'):adapter.call('editor','main',{},self.now,'JSON')
+        row=self.app.db.execute('SELECT budget_cost,reserved_cost,state FROM ai_calls').fetchone()
+        self.assertEqual((row['budget_cost'],row['reserved_cost'],row['state']),(None,None,'failed'))
+    def test_unknown_actual_cost_settles_reserved_ceiling_without_losing_budget_accounting(self):
+        def reply(*_):return {'status':'completed','usage':{'input_tokens':10,'output_tokens':5},
+            'output':[{'type':'message','content':[{'type':'output_text','text':'{"ok":true}'}]}]}
+        adapter=ResponsesAdapter(self.app,transport=reply);adapter.config['maximum_attempts']=1
+        adapter.call('editor','main',{},self.now,'JSON')
+        row=self.app.db.execute('SELECT cost,budget_cost,reserved_cost,state FROM ai_calls').fetchone()
+        self.assertEqual(row['cost'],None);self.assertEqual(row['reserved_cost'],None)
+        self.assertEqual(row['budget_cost'],1.5);self.assertEqual(row['state'],'completed')
+        self.assertEqual(usage(self.app,self.now)['day']['budget_cost'],1.5)
+    def test_legacy_completed_calls_migrate_without_erasing_unknown_actual_cost(self):
+        from model_adapter import schema
+        self.app.db.executescript('''CREATE TABLE ai_calls(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,state TEXT NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost REAL,reserved_tokens INTEGER NOT NULL,reserved_cost REAL,error_code TEXT);
+            CREATE TABLE ai_call_details(call_id TEXT PRIMARY KEY,base_url TEXT NOT NULL,reasoning_effort TEXT,reasoning_tokens INTEGER,latency_ms INTEGER,attempt INTEGER NOT NULL,fallback INTEGER NOT NULL,cost_source TEXT,response_id TEXT);''')
+        self.app.db.execute('INSERT INTO ai_calls VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',('done',self.now.isoformat(),'production','p','m','t','h','completed',10,5,None,20,1.5,None))
+        self.app.db.commit();schema(self.app)
+        row=self.app.db.execute('SELECT cost,budget_cost,reserved_cost FROM ai_calls WHERE id="done"').fetchone()
+        self.assertEqual((row['cost'],row['budget_cost'],row['reserved_cost']),(None,1.5,None))
     def test_resume_transient_preserves_success(self):
         from nine_image_ai import resume_call
         import urllib.error

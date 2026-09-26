@@ -4,7 +4,7 @@ from unittest.mock import patch
 from datetime import datetime,timezone
 from pathlib import Path
 from fixtures import init_mock
-from weekly_automation import schema,create_plan,create_supply_checkpoint,run,swap,next_monday,active,supply
+from weekly_automation import schema,create_plan,create_supply_checkpoint,run,swap,next_monday,active,supply,authorize_budget
 from persistence import export_state,restore_state
 from control_center import projection
 
@@ -24,6 +24,16 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual(len(rows),14);self.assertEqual(len({r['day'] for r in rows}),7)
         self.assertTrue(all({x['role'] for x in rows if x['day']==d}=={'primary','backup'} for d in {r['day'] for r in rows}))
         self.assertEqual([r['role'] for r in rows],['primary']*7+['backup']*7)
+    def test_weekly_budget_authorization_updates_only_cost_caps(self):
+        from unittest.mock import patch
+        path=self.root/'live_ai'/'ai_config.json';path.write_text('{"dry_run_total_cost":25,"daily_cost":25,"weekly_cost":25,"supplier_enforced_total_usd":5}')
+        with self.assertRaisesRegex(ValueError,'weekly_budget_authorization_required'):authorize_budget(self.root)
+        with patch.dict(os.environ,{'WEEKLY_PERIOD_BUDGET_100':'1'}):
+            self.assertEqual(authorize_budget(self.root),{'daily_cost':100,'weekly_cost':100,'dry_run_total_cost':100})
+        import json
+        config=json.loads(path.read_text())
+        self.assertEqual((config['dry_run_total_cost'],config['daily_cost'],config['weekly_cost']),(100,100,100))
+        self.assertEqual(config['supplier_enforced_total_usd'],5)
     def test_supply_checkpoint_survives_for_daily_resume(self):
         plan=create_supply_checkpoint(self.app,self.now)
         checkpoint=active(self.app)
