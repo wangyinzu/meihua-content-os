@@ -56,8 +56,19 @@ jobs:
       - name: Regression before production
         if: steps.autonomy.outputs.enabled == 'true'
         run: python -m unittest test_weekly_automation test_ai_guardrails test_budget_resume test_image_policy test_six_project_production
-      - name: Supply inventory and create/reuse weekly checkpoint
+      - name: Detect reusable production checkpoint before Supply
         if: steps.autonomy.outputs.enabled == 'true'
+        id: reuse
+        run: |
+          python - <<'PY'
+          import os,sqlite3
+          db=sqlite3.connect('runtime/live_ai/content.sqlite')
+          db.row_factory=sqlite3.Row
+          plan=db.execute("SELECT id FROM weekly_plans WHERE state IN ('producing','recoverable') ORDER BY week_start DESC LIMIT 1").fetchone()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('plan_id='+ (plan['id'] if plan else '')+'\n')
+          PY
+      - name: Supply inventory and create/reuse weekly checkpoint
+        if: steps.autonomy.outputs.enabled == 'true' && steps.reuse.outputs.plan_id == ''
         run: python weekly_automation.py supply --root runtime ${{ inputs.force_start && '--force' || '' }}
       - name: Detect an active production checkpoint in the Friday-Sunday window
         if: steps.autonomy.outputs.enabled == 'true'
@@ -68,9 +79,12 @@ jobs:
           from datetime import datetime,timezone
           from zoneinfo import ZoneInfo
           db=sqlite3.connect('runtime/live_ai/content.sqlite')
-          active=db.execute("SELECT 1 FROM weekly_plans WHERE state IN ('producing','recoverable') LIMIT 1").fetchone()
+          db.row_factory=sqlite3.Row
+          active=db.execute("SELECT id FROM weekly_plans WHERE state IN ('producing','recoverable') ORDER BY week_start DESC LIMIT 1").fetchone()
           production_day=datetime.now(timezone.utc).astimezone(ZoneInfo('Asia/Shanghai')).weekday() in (4,5,6)
-          with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('active='+('true' if active and production_day else 'false')+'\n')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+            out.write('plan_id='+(active['id'] if active else '')+'\n')
+            out.write('active='+('true' if active and production_day else 'false')+'\n')
           PY
       - name: Apply derived Token-first Weekly budget
         if: steps.checkpoint.outputs.active == 'true'
@@ -78,6 +92,58 @@ jobs:
       - name: Persist inventory and plan before AI
         if: steps.autonomy.outputs.enabled == 'true'
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
+      - name: Verify durable budget migration and checkpoint before AI
+        if: steps.checkpoint.outputs.active == 'true'
+        env:
+          EXPECTED_PLAN_ID: ${{ steps.checkpoint.outputs.plan_id }}
+          EXPECTED_REUSE_PLAN_ID: ${{ steps.reuse.outputs.plan_id }}
+        run: |
+          python - <<'PY'
+          import os,sqlite3
+          from persistence import GitHubBranchStore
+          plan_id=os.environ['EXPECTED_PLAN_ID']
+          if plan_id!='week-2026-09-28':raise SystemExit('unexpected_weekly_checkpoint:'+plan_id)
+          if os.environ.get('EXPECTED_REUSE_PLAN_ID') and plan_id!=os.environ['EXPECTED_REUSE_PLAN_ID']:
+              raise SystemExit('durable_checkpoint_changed_before_ai')
+          payload=GitHubBranchStore().load()
+          if not payload:raise SystemExit('durable_state_missing')
+          live=payload['state'].get('live_ai',{})
+          config=live.get('configs',{}).get('ai_config.json',{})
+          if config.get('token_budget_version')!=2:raise SystemExit('durable_token_budget_migration_v2_missing')
+          required=('per_slot_tokens','per_run_tokens','daily_tokens','weekly_tokens','per_run_call_limit','per_hour_call_limit','per_day_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap')
+          for key in required:
+              if type(config.get(key)) is not int or config[key]<=0:raise SystemExit('durable_token_guard_invalid:'+key)
+          caps=config.get('per_call_token_caps')
+          if not isinstance(caps,dict) or not caps or any(type(v) is not int or v<=0 for v in caps.values()):
+              raise SystemExit('durable_per_call_token_guard_invalid')
+          if config['per_run_tokens']<14*config['per_slot_tokens'] or config['per_run_tokens']>min(config['daily_tokens'],config['weekly_tokens']):
+              raise SystemExit('durable_token_guard_inconsistent')
+          if config['emergency_usd_cap']!=100 or config.get('usd_budget_mode')!='emergency_per_run':
+              raise SystemExit('durable_emergency_usd_cap_invalid')
+          if any(config.get(key) is not None for key in ('daily_cost','weekly_cost','dry_run_total_cost')):
+              raise SystemExit('legacy_usd_budget_still_admission_guard')
+          legacy=config.get('legacy_usd_budget')
+          if not isinstance(legacy,dict) or any(key not in legacy for key in ('daily_cost','weekly_cost','dry_run_total_cost')):
+              raise SystemExit('legacy_usd_budget_history_missing')
+          tables={table['name']:table['rows'] for table in live.get('tables',[])}
+          plans=[row for row in tables.get('weekly_plans',[]) if row.get('id')==plan_id]
+          if len(plans)!=1:raise SystemExit('durable_checkpoint_missing')
+          remote_plan=plans[0]
+          remote_slots=sorted((row for row in tables.get('weekly_slots',[]) if row.get('plan_id')==plan_id),key=lambda row:row['ordinal'])
+          if len(remote_slots)!=14:raise SystemExit('durable_checkpoint_slot_count_changed')
+          db=sqlite3.connect('runtime/live_ai/content.sqlite')
+          db.row_factory=sqlite3.Row
+          local_plan=db.execute('SELECT state FROM weekly_plans WHERE id=?',(plan_id,)).fetchone()
+          columns=('day','role','ordinal','project_id','content_id','status')
+          local_slots=[tuple(row[key] for key in columns) for row in db.execute('SELECT day,role,ordinal,project_id,content_id,status FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan_id,)).fetchall()]
+          durable_slots=[tuple(row.get(key) for key in columns) for row in remote_slots]
+          db.close()
+          if not local_plan or remote_plan.get('state')!=local_plan['state'] or local_slots!=durable_slots:
+              raise SystemExit('durable_checkpoint_slot_state_mismatch')
+          if remote_plan.get('state')!='recoverable' or any(row.get('status')!='recoverable' for row in remote_slots):
+              raise SystemExit('checkpoint_is_not_14_recoverable_slots')
+          print('verified durable token_budget_version=2 and unchanged 14-slot checkpoint '+plan_id)
+          PY
       - name: Open run-owned AI gate
         if: steps.checkpoint.outputs.active == 'true'
         run: python cloud_weekly_gate.py on --run-id '${{ github.run_id }}'
