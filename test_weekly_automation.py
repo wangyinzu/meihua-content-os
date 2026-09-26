@@ -31,22 +31,24 @@ class WeeklyAutomationTests(unittest.TestCase):
             self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?)',
                 (task,self.now.isoformat(),'production','openai_compatible','main',task,task,'completed',tokens,1.5))
         self.app.db.commit()
-        path=self.root/'live_ai'/'ai_config.json';path.write_text('{"dry_run_total_cost":25,"daily_cost":25,"weekly_cost":25,"supplier_enforced_total_usd":5}')
+        path=self.root/'live_ai'/'ai_config.json';path.write_text('{"token_budget_version":1,"per_run_tokens":2580000,"dry_run_total_cost":25,"daily_cost":25,"weekly_cost":25,"supplier_enforced_total_usd":5}')
         import json
         limits=authorize_budget(self.root)
         self.assertEqual(limits['per_call_token_caps'],{'visual_analysis':86000,'editor':62500,'review':75000})
-        self.assertEqual((limits['per_slot_tokens'],limits['per_run_tokens'],limits['weekly_tokens']),(1153500,2580000,16149000))
-        self.assertEqual((limits['per_run_call_limit'],limits['per_slot_call_limit'],limits['weekly_call_limit']),(30,15,210))
+        self.assertEqual((limits['per_slot_tokens'],limits['per_run_tokens'],limits['daily_tokens'],limits['weekly_tokens']),(1153500,16149000,16149000,16149000))
+        self.assertEqual((limits['per_run_call_limit'],limits['per_hour_call_limit'],limits['per_day_call_limit'],limits['per_slot_call_limit'],limits['weekly_call_limit']),(84,84,84,15,210))
         self.assertEqual(limits['emergency_usd_cap'],100)
         config=json.loads(path.read_text())
         self.assertEqual((config['dry_run_total_cost'],config['daily_cost'],config['weekly_cost']),(None,None,None))
         self.assertEqual(config['legacy_usd_budget'],{'daily_cost':25,'weekly_cost':25,'dry_run_total_cost':25})
         self.assertEqual(config['supplier_enforced_total_usd'],5)
+        self.assertEqual(config['token_budget_version'],2)
     def test_control_center_projects_token_budget_and_emergency_cap(self):
         import json
         path=self.root/'live_ai'/'ai_config.json'
         path.write_text(json.dumps({'weekly_tokens':1000,'daily_tokens':200,'per_run_tokens':300,
             'per_slot_tokens':100,'per_call_token_caps':{'editor':50},'weekly_call_limit':210,
+            'per_run_call_limit':84,'per_hour_call_limit':84,'per_day_call_limit':84,
             'emergency_usd_cap':100,'publishing_disabled':True}))
         value,_=projection(self.root/'live_ai','local')
         self.assertEqual(value['token_budget']['budget_tokens'],1000)
@@ -55,6 +57,7 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertIsNone(value['token_budget']['cached_tokens'])
         self.assertIsNone(value['token_budget']['reasoning_tokens'])
         self.assertEqual(value['limits']['per_call_token_caps'],{'editor':50})
+        self.assertEqual((value['limits']['per_run_call_limit'],value['limits']['per_hour_call_limit'],value['limits']['per_day_call_limit']),(84,84,84))
         self.assertEqual(value['token_budget']['emergency_usd_cap_per_run'],100)
         self.assertTrue(value['controls']['publishing_disabled'])
     def test_supply_checkpoint_survives_for_daily_resume(self):

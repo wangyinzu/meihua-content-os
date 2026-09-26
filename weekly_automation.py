@@ -16,7 +16,7 @@ TZ=ZoneInfo('Asia/Shanghai')
 TERMINAL=('needs_approval','ready_to_publish','rights_pending','production_complete')
 SUPPLY_WEEKDAY=3  # Thursday, datetime.weekday()
 PRODUCTION_WEEKDAYS={4,5,6}  # Friday through Sunday
-TOKEN_BUDGET_VERSION=1
+TOKEN_BUDGET_VERSION=2
 
 def authorize_budget(root):
     path=Path(root)/'live_ai'/'ai_config.json';config=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
@@ -40,7 +40,7 @@ def authorize_budget(root):
         config.update(daily_cost=None,weekly_cost=None,dry_run_total_cost=None,usd_budget_mode='emergency_per_run')
         config.setdefault('emergency_usd_cap',100)
         path.parent.mkdir(parents=True,exist_ok=True);path.write_text(dump(config),encoding='utf-8')
-    return {k:config[k] for k in ('per_call_token_caps','per_slot_tokens','per_run_tokens','daily_tokens','weekly_tokens','per_run_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap')}
+    return {k:config[k] for k in ('per_call_token_caps','per_slot_tokens','per_run_tokens','daily_tokens','weekly_tokens','per_run_call_limit','per_hour_call_limit','per_day_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap')}
 
 def budget_snapshot(app,now,run_id):
     from ai_guardrails import SHANGHAI

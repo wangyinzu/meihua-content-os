@@ -39,6 +39,7 @@ def settings(app):
     config = {'daily_tokens': 100000, 'weekly_tokens': 500000, 'daily_cost': None,
               'weekly_cost': None, 'safety_reserve': .25, 'warning_ratio': .8,
               'per_run_tokens':100000,'per_slot_tokens':1000000,'per_run_call_limit':30,
+              'per_hour_call_limit':10,'per_day_call_limit':30,
               'per_slot_call_limit':15,'weekly_call_limit':210,'emergency_usd_cap':100,
               'per_call_token_caps':{},
               'max_output_tokens': 4000, 'max_input_bytes': 100000,

@@ -31,8 +31,8 @@ jobs:
       MODEL_MAIN: gpt-5.6-sol
       MODEL_REASONING: gpt-6-astra
       AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[{"weekdays":[1,2,3,4,5,6,7],"start":"08:45","end":"12:15"}],"weekly":[],"monthly":[]}'
-      MAX_AI_CALLS_PER_HOUR: '10'
-      MAX_AI_CALLS_PER_DAY: '30'
+      MAX_AI_CALLS_PER_HOUR: '84'
+      MAX_AI_CALLS_PER_DAY: '84'
     steps:
       - uses: actions/checkout@v4
       - name: Check persistent autonomous operation permission
@@ -55,7 +55,7 @@ jobs:
         if: steps.autonomy.outputs.enabled == 'true'
       - name: Regression before production
         if: steps.autonomy.outputs.enabled == 'true'
-        run: python -m unittest test_weekly_automation test_ai_guardrails test_image_policy test_six_project_production
+        run: python -m unittest test_weekly_automation test_ai_guardrails test_budget_resume test_image_policy test_six_project_production
       - name: Supply inventory and create/reuse weekly checkpoint
         if: steps.autonomy.outputs.enabled == 'true'
         run: python weekly_automation.py supply --root runtime ${{ inputs.force_start && '--force' || '' }}

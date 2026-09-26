@@ -13,10 +13,13 @@ ALIASES={'screen':'topic_ranking','editor':'platform_copy_generation','review':'
 DEFAULTS={'fast':(30000,2000,.50),'main':(80000,6000,1.50),'reasoning':(120000,12000,1.50)}
 WEEKLY_SLOT_CALLS={'visual_analysis':2,'editor':1,'review':2}
 RETRIES_PER_STAGE=3
+WEEKLY_SLOT_COUNT=14
+EXPECTED_WEEKLY_RUN_CALLS=67
+CALL_HEADROOM=1.25
 EMERGENCY_USD_CAP=100
 
 
-def derive_token_budgets(calls,per_run_calls=30):
+def derive_token_budgets(calls,per_run_calls=None):
     tiers={'visual_analysis':'main','editor':'main','review':'main'};caps={}
     for task,tier in tiers.items():
         observed=max((max(r.get('reserved_tokens') or 0,r.get('total_tokens') or 0,
@@ -26,12 +29,16 @@ def derive_token_budgets(calls,per_run_calls=30):
         derived=math.ceil(observed*1.25) if observed else input_cap+output_cap
         caps[task]=min(input_cap+output_cap,derived)
     per_slot=sum(caps[t]*n for t,n in WEEKLY_SLOT_CALLS.items())*RETRIES_PER_STAGE
+    weekly_calls=WEEKLY_SLOT_COUNT*sum(WEEKLY_SLOT_CALLS.values())*RETRIES_PER_STAGE
+    if per_run_calls is None:per_run_calls=math.ceil(EXPECTED_WEEKLY_RUN_CALLS*CALL_HEADROOM)
+    weekly_tokens=WEEKLY_SLOT_COUNT*per_slot
     return {'per_call_token_caps':caps,'per_slot_tokens':per_slot,
-            'per_run_tokens':per_run_calls*max(caps.values()),
-            'daily_tokens':per_run_calls*max(caps.values()),
-            'weekly_tokens':14*per_slot,'per_run_call_limit':per_run_calls,
+            'per_run_tokens':weekly_tokens,
+            'daily_tokens':weekly_tokens,
+            'weekly_tokens':weekly_tokens,'per_run_call_limit':per_run_calls,
+            'per_hour_call_limit':per_run_calls,'per_day_call_limit':per_run_calls,
             'per_slot_call_limit':sum(WEEKLY_SLOT_CALLS.values())*RETRIES_PER_STAGE,
-            'weekly_call_limit':14*sum(WEEKLY_SLOT_CALLS.values())*RETRIES_PER_STAGE,
+            'weekly_call_limit':weekly_calls,
             'emergency_usd_cap':EMERGENCY_USD_CAP}
 
 
@@ -62,6 +69,9 @@ def log_guard_event(app,task,reason,config=None):
              'unknown_cost_calls':totals[5] or 0,'unaccounted_cost_calls':totals[6] or 0,
              'emergency_usd_cap':(config or {}).get('emergency_usd_cap',EMERGENCY_USD_CAP),
              'run_tokens':totals[7],'run_token_limit':(config or {}).get('per_run_tokens'),
+             'run_call_limit':(config or {}).get('per_run_call_limit'),
+             'hour_call_limit':(config or {}).get('per_hour_call_limit'),
+             'day_call_limit':(config or {}).get('per_day_call_limit'),
              'weekly_tokens':weekly,'weekly_token_limit':(config or {}).get('weekly_tokens'),
              'slot_tokens':slot_tokens,'slot_token_limit':(config or {}).get('per_slot_tokens'),
              'ai_calls_total':totals[0],'ai_calls_delta':totals[0]-baseline,
@@ -173,16 +183,17 @@ def cached(app,p):
 def check_budget(app,p,config):
     config={**{'daily_tokens':100000,'weekly_tokens':500000,'per_run_tokens':config.get('daily_tokens',100000),
                'per_slot_tokens':1000000,'per_run_call_limit':30,'per_slot_call_limit':15,
+               'per_hour_call_limit':10,'per_day_call_limit':30,
                'weekly_call_limit':210,'emergency_usd_cap':EMERGENCY_USD_CAP},**config}
     now=p['now'];local=now.astimezone(SHANGHAI);run_id=p.get('run_id') or os.environ.get('GITHUB_RUN_ID') or f'local-{id(app)}'
-    for key in ('per_run_tokens','daily_tokens','weekly_tokens','per_slot_tokens','per_run_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap'):
+    for key in ('per_run_tokens','daily_tokens','weekly_tokens','per_slot_tokens','per_run_call_limit','per_hour_call_limit','per_day_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap'):
         value=config.get(key)
         if type(value) not in (int,float) or not math.isfinite(value) or value<=0:raise GuardBlocked('invalid_budget:'+key)
     starts={'hour':now-timedelta(hours=1),'day':local.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)}
     starts['week']=(local.replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(days=local.weekday())).astimezone(timezone.utc)
-    for name,key,default in [('hour','MAX_AI_CALLS_PER_HOUR',10),('day','MAX_AI_CALLS_PER_DAY',30)]:
+    for name,key,limit in [('hour','MAX_AI_CALLS_PER_HOUR',config['per_hour_call_limit']),('day','MAX_AI_CALLS_PER_DAY',config['per_day_call_limit'])]:
         count=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts[name].isoformat())).fetchone()[0]
-        if count>=number(key,default,True):raise GuardBlocked('rate_limit_'+name)
+        if count>=number(key,limit,True):raise GuardBlocked('rate_limit_'+name)
     token_sql='COALESCE(SUM(COALESCE(total_tokens,input_tokens+output_tokens,reserved_tokens)),0)'
     run=app.db.execute(f'SELECT {token_sql},COUNT(*) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,run_id)).fetchone()
     weekly=app.db.execute(f'SELECT {token_sql},COUNT(*) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts['week'].isoformat())).fetchone()

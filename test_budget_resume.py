@@ -47,6 +47,7 @@ class BudgetResumeTests(UpstreamTests):
         context=json.loads(row['context'])
         self.assertEqual(row['reason'],'token_budget_run')
         self.assertEqual((context['run_tokens'],context['run_token_limit']), (0,1))
+        self.assertEqual((context['run_call_limit'],context['hour_call_limit'],context['day_call_limit']),(30,10,30))
         self.assertEqual((context['unknown_cost_calls'],context['unaccounted_cost_calls']), (0,0))
         self.assertEqual((context['ai_calls_total'],context['ai_calls_delta']), (0,0))
         self.assertEqual(context['run_id'],'run-test');self.assertEqual(context['slot']['project_id'],'project-test')
@@ -100,6 +101,29 @@ class BudgetResumeTests(UpstreamTests):
             check_budget(self.app,p,self.token_config(weekly_tokens=1000000,per_slot_tokens=1000000,per_slot_call_limit=1))
         with self.assertRaisesRegex(GuardBlocked,'call_limit_week'):
             check_budget(self.app,p,self.token_config(weekly_tokens=1000000,per_slot_tokens=1000000,weekly_call_limit=1))
+    def test_normal_fourteen_slot_run_fits_call_and_token_guards(self):
+        from ai_guardrails import derive_token_budgets
+        from model_adapter import schema
+        schema(self.app);self.app.ai_run_id='weekly-14';self.app.environment='production'
+        cfg=derive_token_budgets([{'task':'visual_analysis','reserved_tokens':68893},
+                                  {'task':'editor','reserved_tokens':53121},
+                                  {'task':'review','reserved_tokens':61529}])
+        self.assertEqual((cfg['per_run_call_limit'],cfg['per_hour_call_limit'],cfg['per_day_call_limit']),(84,84,84))
+        self.assertEqual(cfg['per_run_tokens'],cfg['weekly_tokens'])
+        self.assertEqual(cfg['per_run_tokens'],14*cfg['per_slot_tokens'])
+        for i in range(67):
+            self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,run_id,total_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                (f'call-{i}',self.now.isoformat(),'production','p','m','editor',str(i),'completed',60000,0,'weekly-14',20000))
+        self.app.db.commit()
+        p={'now':self.now,'estimated_cost':0.01,'estimated_total_tokens':60000,'run_id':'weekly-14','slot_key':None}
+        check_budget(self.app,p,cfg)
+        for i in range(67,84):
+            self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,run_id,total_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                (f'call-{i}',self.now.isoformat(),'production','p','m','editor',str(i),'completed',60000,0,'weekly-14',20000))
+        self.app.db.commit()
+        with patch.dict('os.environ',{'MAX_AI_CALLS_PER_HOUR':'100','MAX_AI_CALLS_PER_DAY':'100'}):
+            with self.assertRaisesRegex(GuardBlocked,'call_limit_run'):
+                check_budget(self.app,p,cfg)
     def test_legacy_completed_calls_migrate_without_erasing_unknown_actual_cost(self):
         from model_adapter import schema
         self.app.db.executescript('''CREATE TABLE ai_calls(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,state TEXT NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost REAL,reserved_tokens INTEGER NOT NULL,reserved_cost REAL,error_code TEXT);
