@@ -143,5 +143,20 @@ class SixProjectProductionTests(unittest.TestCase):
         self.assertEqual(len(candidate['assets']),9)
         self.assertEqual(candidate['review'],{'douyin':'blocked','xiaohongshu':'blocked'})
 
+    def test_publication_block_does_not_reclassify_reviewed_private_content(self):
+        from datetime import datetime,timezone
+        class ReusedApp:
+            def __init__(self):self.production_progress={}
+            def review(self,cid,platform):return {'status':'blocked','hard_blocks':[{'code':'facts'}]}
+            def publish_rights_status(self,pid,platform):return {'status':'rights_pending'}
+        app=ReusedApp()
+        with patch('six_project_production.prepare_existing'), \
+             patch('six_project_production.initialize_production_content',return_value='MH-P'), \
+             patch('six_project_production.decision_valid',return_value=True):
+            result=produce(app,'p',datetime.now(timezone.utc),auto_approve=False)
+        self.assertEqual(result['status'],'production_complete')
+        self.assertEqual(result['review']['douyin']['status'],'blocked')
+        self.assertEqual(result['rights_status'],{'douyin':'rights_pending','xiaohongshu':'rights_pending'})
+
 
 if __name__=='__main__':unittest.main()

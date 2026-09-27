@@ -125,7 +125,7 @@ def produce(app,pid,now,auto_approve=True,automated=False):
         review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
         if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
             review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
-        status='production_complete' if all(x['status'] in ('rights_pending','production_complete','needs_approval') for x in review.values()) else 'blocked'
+        status='production_complete'
         progress['last_successful_stage']='final_review'
         return {'project_id':pid,'content_id':cid,'status':status,'rights_status':{p:app.publish_rights_status(pid,p)['status'] for p in ('douyin','xiaohongshu')},'review':review,'reused_ai':True}
     progress['stage']='context_build'
@@ -173,7 +173,7 @@ def produce(app,pid,now,auto_approve=True,automated=False):
     review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
     if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
         review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
-    status='production_complete' if all(x['status'] in ('rights_pending','production_complete','needs_approval') for x in review.values()) else 'blocked'
+    status='production_complete'
     progress['last_successful_stage']='final_review'
     return {'project_id':pid,'content_id':cid,'status':status,'rights_status':{p:app.publish_rights_status(pid,p)['status'] for p in ('douyin','xiaohongshu')},'decision_id':decision,'review':review,'call_ids':calls}
 
