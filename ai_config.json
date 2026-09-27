@@ -9,7 +9,7 @@
   "max_input_bytes": 100000,
   "image_token_reserve": 10000,
   "max_images": 12,
-  "timeout_seconds": 45,
+  "timeout_seconds": 90,
   "maximum_attempts": 2,
   "reasoning_effort": {
     "fast": "medium",

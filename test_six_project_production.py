@@ -3,7 +3,7 @@ import tempfile
 from unittest.mock import patch
 from pathlib import Path
 
-from six_project_production import durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,transfer
+from six_project_production import durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,retain_nine_visual_assets,transfer
 from fixtures import init_mock
 
 
@@ -25,6 +25,14 @@ class FakeApp:
 
 
 class SixProjectProductionTests(unittest.TestCase):
+    def test_one_rejected_visual_is_excluded_only_when_nine_remain(self):
+        candidate={'assets':[{'id':f'a{i}'} for i in range(10)]}
+        observations=[{'asset_id':f'a{i}'} for i in range(9)]
+        self.assertEqual([a['id'] for a in retain_nine_visual_assets(candidate,observations)['assets']],[f'a{i}' for i in range(9)])
+        from model_adapter import AIUnavailable
+        with self.assertRaisesRegex(AIUnavailable,'visual_qualified_assets_below_nine'):
+            retain_nine_visual_assets({'assets':[{'id':f'a{i}'} for i in range(9)]},observations[:-1])
+
     def test_missing_initial_revisions_are_created_from_composed_templates(self):
         class App:
             def __init__(self):self.revisions={}

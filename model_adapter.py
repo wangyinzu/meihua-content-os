@@ -14,7 +14,10 @@ from pipeline import iso
 from upstream_errors import SupplierUpstreamError, is_upstream_failure, classify_id_mismatch
 
 
-class AIUnavailable(RuntimeError): pass
+class AIUnavailable(RuntimeError):
+    def __init__(self,message,cause_type=None):
+        super().__init__(message);self.cause_type=cause_type
+
 class AIBudgetExceeded(AIUnavailable): pass
 SHANGHAI=timezone(timedelta(hours=8),'Asia/Shanghai')
 
@@ -44,15 +47,19 @@ def settings(app):
               'per_call_token_caps':{},
               'reasoning_effort':{'fast':'medium','main':'medium','reasoning':'medium'},
               'max_output_tokens': 4000, 'max_input_bytes': 100000,
-              'image_token_reserve': 10000, 'timeout_seconds': 45,
+              'image_token_reserve': 10000, 'timeout_seconds': 90,
               'maximum_attempts': 2, 'prices_per_million': {}, 'max_images': 12}
     path = app.root / 'ai_config.json'
     if path.exists(): config.update(json.loads(path.read_text(encoding='utf-8')))
+    timeout=os.environ.get('AI_REQUEST_TIMEOUT_SECONDS')
+    if timeout is not None:
+        try:config['timeout_seconds']=int(timeout)
+        except ValueError:raise AIUnavailable('invalid_ai_limits') from None
     effort=config.setdefault('reasoning_effort',{})
     for tier in ('fast','main','reasoning'):
         override=os.environ.get('AI_REASONING_EFFORT_'+tier.upper())
         if override:effort[tier]=override
-    if not 1 <= config['maximum_attempts'] <= 3 or not 1 <= config['timeout_seconds'] <= 60:
+    if not 1 <= config['maximum_attempts'] <= 3 or not 1 <= config['timeout_seconds'] <= 90:
         raise AIUnavailable('invalid_ai_limits')
     if not 0 < config['safety_reserve'] < .5 or not 0 < config['warning_ratio'] < 1:
         raise AIUnavailable('invalid_ai_reserve')
@@ -251,7 +258,7 @@ class ResponsesAdapter:
                 # Never persist server error bodies, request headers or exceptions with secrets.
                 retry=isinstance(exc,urllib.error.HTTPError) and (exc.code==429 or 500<=exc.code<600)
                 retry=retry or (not isinstance(exc,urllib.error.HTTPError) and isinstance(exc,(TimeoutError,urllib.error.URLError)))
-                if not retry or attempt+1>=self.config['maximum_attempts']:raise AIUnavailable(code) from None
+                if not retry or attempt+1>=self.config['maximum_attempts']:raise AIUnavailable(code,type(exc).__name__) from None
                 self.sleep(min(2**attempt,4))
         raise AIUnavailable('attempts_exhausted')
 

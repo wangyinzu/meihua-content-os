@@ -62,7 +62,8 @@ class AITests(unittest.TestCase):
         calls=[]
         def fail(model,*args):calls.append(model);raise TimeoutError('SENSITIVE_TEST_KEY')
         with patch.dict(os.environ,{'MODEL_MAIN_FALLBACK':'backup-model'}):
-            with self.assertRaises(AIUnavailable):self.adapter(fail).call('editor','main',{},self.now,'JSON')
+            with self.assertRaises(AIUnavailable) as caught:self.adapter(fail).call('editor','main',{},self.now,'JSON')
+        self.assertEqual(caught.exception.cause_type,'TimeoutError')
         self.assertEqual(calls,['test-main','backup-model'])
         self.assertNotIn('SENSITIVE',str([dict(r) for r in self.app.db.execute('SELECT * FROM ai_calls')]))
         self.assertGreater(usage(self.app,self.now)['day']['budget_tokens'],0)
@@ -114,11 +115,15 @@ class AITests(unittest.TestCase):
                 self.assertFalse(data['store']);self.assertEqual(data['model'],'test-main')
                 self.assertEqual(data['input'][0]['content'][0]['text'],'Return one JSON object.\n{}')
                 self.assertEqual(data['input'][0]['content'][1]['type'],'input_image')
-                self.assertEqual(timeout,45)
+                self.assertEqual(timeout,90)
                 return Reply()
-        with patch('urllib.request.build_opener',return_value=Opener()), patch('ssl.create_default_context'):
+        with patch.dict(os.environ,{'AI_REQUEST_TIMEOUT_SECONDS':'90'}), patch('urllib.request.build_opener',return_value=Opener()), patch('ssl.create_default_context'):
             a=ResponsesAdapter(self.app)
+            self.assertEqual(a.config['timeout_seconds'],90)
             self.assertTrue(a.call('vision','main',{},self.now,'JSON',[{'type':'input_image','image_url':'data:image/png;base64,AA=='}])[0]['ok'])
+    def test_request_timeout_hard_cap(self):
+        with patch.dict(os.environ,{'AI_REQUEST_TIMEOUT_SECONDS':'91'}):
+            with self.assertRaisesRegex(AIUnavailable,'invalid_ai_limits'):self.adapter()
     def test_no_http_or_credential_in_url(self):
         for base in ('http://example.invalid/v1','https://user:pass@example.invalid/v1','https://example.invalid/v1?token=x'):
             with patch.dict(os.environ,{'AI_BASE_URL':base}):

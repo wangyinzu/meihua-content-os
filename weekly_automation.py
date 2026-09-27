@@ -1,5 +1,5 @@
 """Resumable 7-day, primary-plus-backup production orchestration."""
-import argparse,json,os,sqlite3,subprocess,uuid
+import argparse,json,os,re,sqlite3,subprocess,uuid
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -72,7 +72,16 @@ def schema(app):
       role TEXT NOT NULL CHECK(role IN ('primary','backup')),content_id TEXT,
       project_id TEXT NOT NULL,status TEXT NOT NULL,ordinal INTEGER NOT NULL,
       PRIMARY KEY(plan_id,day,role),UNIQUE(plan_id,project_id));
+    CREATE TABLE IF NOT EXISTS weekly_slot_failures(
+      plan_id TEXT NOT NULL,day TEXT NOT NULL,role TEXT NOT NULL,project_id TEXT NOT NULL,
+      stage TEXT NOT NULL,exception_type TEXT NOT NULL,message TEXT NOT NULL,
+      last_successful_stage TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(plan_id,day,role));
     ''')
+
+def failure_message(exc):
+    message=' '.join(str(exc).split())[:500]
+    message=re.sub(r'(?i)bearer\s+\S+','Bearer [redacted]',message)
+    return re.sub(r'(?i)(api[_-]?key|authorization|token|secret|password)(\s*[:=]\s*)[^,\s]+',r'\1\2[redacted]',message)
 
 def next_monday(now):
     local=now.astimezone(TZ).date()
@@ -181,14 +190,30 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
                             app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'reason':str(exc),'publishing_disabled':True})
                         return {'plan_id':plan['id'],'state':'paused','completed':done,'failed':failed,'results':results,'reason':str(exc),'publishing_disabled':True}
                     raise
+            failure=None
             try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=not recovery)
-            except Exception as exc:r={'project_id':slot['project_id'],'status':'recoverable','reason':type(exc).__name__}
+            except Exception as exc:
+                progress=getattr(app,'production_progress',{})
+                failure={'stage':progress.get('stage','production'),'exception_type':getattr(exc,'cause_type',None) or type(exc).__name__,
+                         'message':failure_message(exc),'last_successful_stage':progress.get('last_successful_stage')}
+                r={'project_id':slot['project_id'],'status':'recoverable','reason':failure['message']}
             status=r.get('status','recoverable')
             if status not in TERMINAL:status='recoverable'
+            if status=='recoverable' and failure is None:
+                progress=getattr(app,'production_progress',{})
+                failure={'stage':progress.get('stage','production_result'),'exception_type':'RecoverableResult',
+                         'message':failure_message(r.get('reason') or 'recoverable_result'),'last_successful_stage':progress.get('last_successful_stage')}
             with app.db:
                 app.db.execute('UPDATE weekly_slots SET content_id=?,status=? WHERE plan_id=? AND day=? AND role=?',(r.get('content_id'),status,plan['id'],slot['day'],slot['role']))
+                if failure:
+                    app.db.execute('''INSERT INTO weekly_slot_failures VALUES(?,?,?,?,?,?,?,?,?)
+                        ON CONFLICT(plan_id,day,role) DO UPDATE SET project_id=excluded.project_id,stage=excluded.stage,
+                        exception_type=excluded.exception_type,message=excluded.message,
+                        last_successful_stage=excluded.last_successful_stage,updated_at=excluded.updated_at''',
+                        (plan['id'],slot['day'],slot['role'],slot['project_id'],failure['stage'],failure['exception_type'],failure['message'],failure['last_successful_stage'],utcnow()))
+                else:app.db.execute('DELETE FROM weekly_slot_failures WHERE plan_id=? AND day=? AND role=?',(plan['id'],slot['day'],slot['role']))
                 state,done,failed=refresh(app,plan['id'],r.get('reason'))
-                app.event('weekly_slot_updated',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':r.get('content_id'),'status':status})
+                app.event('weekly_slot_updated',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':r.get('content_id'),'status':status,'failure':failure})
             results.append(r)
             if persist:
                 GitHubBranchStore().save(export_state(root));notify_projection()

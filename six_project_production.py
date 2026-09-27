@@ -10,7 +10,7 @@ from ai_decision import context,visuals,validate_editor,save_decision,decision_v
 from image_policy import assess,migrate
 from durable_assets import restore_missing
 from persistence import GitHubBranchStore,export_state
-from nine_image_ai import batches,check_visual,combine_reviews,resume_call,VISUAL_PROMPT
+from nine_image_ai import batches,combine_reviews,resume_call,VISUAL_PROMPT
 from fixtures import init_mock
 from ai_guardrails import GuardBlocked
 
@@ -100,41 +100,81 @@ def production_candidate(app,pid,cid=None):
             'rights_status':{pl:app.publish_rights_status(pid,pl)['status'] for pl in ('douyin','xiaohongshu')},
             'review':{pl:app.review(cid,pl,False)['status'] for pl in ('douyin','xiaohongshu')}}
 
+def check_candidate_visuals(result,expected):
+    rows=result.get('assets')
+    if not isinstance(rows,list) or any(not isinstance(x,dict) for x in rows):raise AIUnavailable('invalid_visual_evidence')
+    if {x.get('asset_id') for x in rows}!=set(expected) or len(rows)!=len(expected):raise AIUnavailable('visual_evidence_coverage_mismatch')
+    if any(type(x.get('quality_ok')) is not bool or type(x.get('project_relevant')) is not bool or not isinstance(x.get('description'),str) for x in rows):
+        raise AIUnavailable('invalid_visual_evidence')
+    return [x for x in rows if x['quality_ok'] is True and x['project_relevant'] is True]
+
+def retain_nine_visual_assets(candidate,observations):
+    accepted={x['asset_id'] for x in observations}
+    assets=[a for a in candidate['assets'] if a['id'] in accepted]
+    if len(assets)<9:raise AIUnavailable('visual_qualified_assets_below_nine')
+    return dict(candidate,assets=assets)
+
 def produce(app,pid,now,auto_approve=True,automated=False):
+    progress={'stage':'asset_restore','last_successful_stage':None};app.production_progress=progress
     prepare_existing(app,pid)
+    progress.update(stage='content_initialization',last_successful_stage='asset_restore')
     cid=initialize_production_content(app,pid)
+    progress.update(stage='prior_decision_check',last_successful_stage='content_initialization')
     if cid and all(decision_valid(app,cid,p) for p in ('douyin','xiaohongshu')):
+        progress['stage']='final_review'
         review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
         if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
             review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
         status='production_complete' if all(x['status'] in ('rights_pending','production_complete','needs_approval') for x in review.values()) else 'blocked'
+        progress['last_successful_stage']='final_review'
         return {'project_id':pid,'content_id':cid,'status':status,'rights_status':{p:app.publish_rights_status(pid,p)['status'] for p in ('douyin','xiaohongshu')},'review':review,'reused_ai':True}
+    progress['stage']='context_build'
     data=context(app)
+    progress.update(stage='candidate_validation',last_successful_stage='context_build')
     try: candidate=production_candidate(app,pid,cid)
     except AIUnavailable: raise
     app.ai_call_options={'manual_override':not automated,'trigger_source':'weekly_scheduler' if automated else 'manual','content_id':cid,'force_regenerate':False}
     adapter=ResponsesAdapter(app);calls=[];observations=[]
-    for batch in batches(candidate['assets']):
+    for batch_number,batch in enumerate(batches(candidate['assets']),1):
+        progress.update(stage=f'visual_analysis_batch_{batch_number}')
         c={'project_id':pid,'facts':candidate['facts'],'assets':batch,'scope':'private draft; visible interpretation only; no company participation'}
-        r,ids=resume_call(adapter,'visual_analysis','main',c,now,VISUAL_PROMPT,visuals(app,dict(candidate,assets=batch),5));observations+=check_visual(r,[x['id'] for x in batch]);calls+=ids
+        r,ids=resume_call(adapter,'visual_analysis','main',c,now,VISUAL_PROMPT,visuals(app,dict(candidate,assets=batch),5))
+        observations+=check_candidate_visuals(r,[x['id'] for x in batch]);calls+=ids
+        progress['last_successful_stage']=f'visual_analysis_batch_{batch_number}'
+    progress['stage']='visual_asset_admission'
+    candidate=retain_nine_visual_assets(candidate,observations)
+    progress['last_successful_stage']='visual_asset_admission'
     focused=dict(data,eligible_projects=[candidate],visual_analysis=observations,visually_available_projects=[pid])
-    prompt=preparation_instruction('editor',POLICY+' Use the sole supplied qualified project. Return selected_project,candidates,rejected,reason,risks,confidence,visual_analysis,platforms. Create independent Douyin and Xiaohongshu Chinese drafts. Each platform must preserve template fields and select exactly 9 distinct supplied images with its own cover and order. Use only verified facts and visible observations; never imply Meihua participation. Include five relevant hashtags.')
-    result,ids=resume_call(adapter,'editor','main',focused,now,prompt);calls+=ids;validate_editor(result,focused)
+    progress['stage']='compose'
+    prompt=preparation_instruction('editor',POLICY+' Use the sole supplied qualified project. Return selected_project,candidates,rejected,reason,risks,confidence,visual_analysis,platforms. Confidence must be a JSON number from 0 to 1 inclusive, not a label, object or percentage. Create independent Douyin and Xiaohongshu Chinese drafts. Each platform must preserve template fields and select exactly 9 distinct supplied images with its own cover and order. Use only verified facts and visible observations; never imply Meihua participation. Include five relevant hashtags.')
+    result,ids=resume_call(adapter,'editor','main',focused,now,prompt);calls+=ids
+    progress['stage']='compose_validation'
+    validate_editor(result,focused)
     if result.get('selected_project')!=pid or any(len(x['asset_ids'])!=9 for x in result['platforms'].values()):raise AIUnavailable('invalid_nine_image_draft')
+    progress['last_successful_stage']='compose_validation'
     selected={x for d in result['platforms'].values() for x in d['asset_ids']};reviews=[]
-    for batch in batches([a for a in candidate['assets'] if a['id'] in selected]):
+    for batch_number,batch in enumerate(batches([a for a in candidate['assets'] if a['id'] in selected]),1):
+        progress['stage']=f'review_batch_{batch_number}'
         rc={'evidence':{'facts':candidate['facts'],'account_bible':data['account_bible'],'history':data['history'],'long_term_memory':data['long_term_memory']},'draft':result,'visible_asset_ids':[a['id'] for a in batch],'all_visual_observations':observations}
-        rp=preparation_instruction('review',POLICY+' Independently audit both full drafts, verified facts and brand rules. For this batch visually verify exactly visible_asset_ids. Return approved:boolean, issues:[], reason, confidence, reviewed_asset_ids exactly matching visible_asset_ids. Fail factual, quality, duplication or source-prohibition problems; human approval and unavailable official publishing APIs are publication limits, not preparation issues.')
+        rp=preparation_instruction('review',POLICY+' Independently audit both full drafts, verified facts and brand rules. For this batch visually verify exactly visible_asset_ids. Return approved:boolean, issues:[], reason, confidence, reviewed_asset_ids exactly matching visible_asset_ids. Confidence must be a JSON number from 0 to 1 inclusive, not a label, object or percentage. Fail factual, quality, duplication or source-prohibition problems; human approval and unavailable official publishing APIs are publication limits, not preparation issues.')
         review,ids=resume_call(adapter,'review','main',rc,now,rp,visuals(app,dict(candidate,assets=batch),5),critical=True);calls+=ids;reviews.append(review)
+        progress['last_successful_stage']=f'review_batch_{batch_number}'
+    progress['stage']='review_validation'
     result['independent_review']=combine_reviews(reviews,selected)
+    progress['last_successful_stage']='review_validation'
+    progress['stage']='decision_persistence'
     decision=save_decision(app,'daily',focused,result,calls,now)
+    progress['last_successful_stage']='decision_persistence'
+    progress['stage']='content_revision_persistence'
     project=next(p for p in app.rows('projects') if p['id']==pid);project['data']['template']=result['platforms']
     with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),pid))
     for platform,draft in result['platforms'].items():app.add_revision(cid,platform,draft)
+    progress.update(stage='final_review',last_successful_stage='content_revision_persistence')
     review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}
     if auto_approve and all(x['status']=='needs_approval' for x in review.values()):
         review={p:app.approve(cid,p,'owner_authorized_first_production_acceptance') for p in ('douyin','xiaohongshu')}
     status='production_complete' if all(x['status'] in ('rights_pending','production_complete','needs_approval') for x in review.values()) else 'blocked'
+    progress['last_successful_stage']='final_review'
     return {'project_id':pid,'content_id':cid,'status':status,'rights_status':{p:app.publish_rights_status(pid,p)['status'] for p in ('douyin','xiaohongshu')},'decision_id':decision,'review':review,'call_ids':calls}
 
 def execute(root):

@@ -4,7 +4,7 @@ from unittest.mock import patch
 from datetime import datetime,timezone
 from pathlib import Path
 from fixtures import init_mock
-from weekly_automation import schema,create_plan,create_supply_checkpoint,run,swap,next_monday,active,supply,authorize_budget
+from weekly_automation import schema,create_plan,create_supply_checkpoint,run,swap,next_monday,active,supply,authorize_budget,failure_message
 from persistence import export_state,restore_state
 from control_center import projection
 
@@ -127,6 +127,22 @@ class WeeklyAutomationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'recovery_slots_not_recoverable'):
             run(self.root,self.now,lambda *args,**kwargs:calls.append(args),persist=False,recovery=True,plan_id=plan,slot_numbers=[1])
         self.assertEqual(calls,[])
+    def test_recovery_persists_stage_and_safe_exception_details(self):
+        from model_adapter import AIUnavailable
+        plan=create_plan(self.app,self.ids,self.now)
+        self.app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(plan,))
+        self.app.db.execute('UPDATE weekly_slots SET status="recoverable" WHERE plan_id=?',(plan,));self.app.db.commit();self.app.close()
+        def fail(app,pid,now,auto_approve,automated):
+            app.production_progress={'stage':'compose_validation','last_successful_stage':'visual_analysis_batch_2'}
+            raise AIUnavailable('invalid_confidence','JSONDecodeError')
+        result=run(self.root,self.now,fail,persist=False,recovery=True,plan_id=plan,slot_numbers=[1])
+        self.assertEqual(result['results'][0]['reason'],'invalid_confidence')
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        row=self.app.db.execute('SELECT * FROM weekly_slot_failures WHERE plan_id=?',(plan,)).fetchone()
+        self.assertEqual((row['stage'],row['exception_type'],row['message'],row['last_successful_stage']),
+                         ('compose_validation','JSONDecodeError','invalid_confidence','visual_analysis_batch_2'))
+        self.assertEqual(failure_message(RuntimeError('Bearer abc123 api_key=private')),'Bearer [redacted] api_key=[redacted]')
     def test_rights_pending_is_a_completed_internal_weekly_slot(self):
         create_plan(self.app,self.ids,self.now);self.app.close()
         def producer(app,pid,now,auto_approve,automated):
