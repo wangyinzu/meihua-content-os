@@ -60,8 +60,12 @@ class BudgetResumeTests(UpstreamTests):
         self.app.db.commit()
         with self.assertRaisesRegex(GuardBlocked,'call_limit_run'):check_budget(self.app,call,config)
         self.app.db.execute('DELETE FROM ai_calls WHERE run_id="manual-run"')
-        rows=[(f'slot-{i}',self.now.isoformat(),'production','p','m','editor',str(i),'completed',1,None,None,'old-run',slot,1,None) for i in range(15)]
+        rows=[(f'slot-{i}',self.now.isoformat(),'production','p','m','editor',str(i),'failed' if i%2 else 'completed',1,None,None,'old-run',slot,1,None) for i in range(15)]
         self.app.db.executemany('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,error_code,run_id,slot_key,total_tokens,cached_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',rows)
+        self.app.db.commit()
+        check_budget(self.app,call,config)
+        current=[(f'current-{i}',self.now.isoformat(),'production','p','m','editor',f'current-{i}','completed',1,None,None,'manual-run',slot,1,None) for i in range(15)]
+        self.app.db.executemany('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,error_code,run_id,slot_key,total_tokens,cached_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',current)
         self.app.db.commit()
         with self.assertRaisesRegex(GuardBlocked,'call_limit_slot'):check_budget(self.app,call,config)
     def test_budget_guard_logs_reason_token_limits_and_run_call_delta(self):
@@ -129,15 +133,15 @@ class BudgetResumeTests(UpstreamTests):
     def test_weekly_and_slot_token_and_call_caps(self):
         ResponsesAdapter(self.app);self.app.ai_run_id='fresh-run';slot='week-test|2026-09-28|primary'
         self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,run_id,slot_key,total_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            ('old-week',self.now.isoformat(),'production','openai_compatible','main','editor','x','completed',200000,40,'old-run',slot,200000))
+            ('old-week',self.now.isoformat(),'production','openai_compatible','main','editor','x','completed',200000,40,'fresh-run',slot,200000))
         self.app.db.commit()
         p={'now':self.now,'estimated_cost':1.5,'estimated_total_tokens':1,'run_id':'fresh-run','slot_key':slot}
         with self.assertRaisesRegex(GuardBlocked,'token_budget_week'):
-            check_budget(self.app,p,self.token_config(weekly_tokens=200000))
+            check_budget(self.app,p,self.token_config(weekly_tokens=200000,per_run_tokens=300000))
         with self.assertRaisesRegex(GuardBlocked,'call_limit_slot'):
-            check_budget(self.app,p,self.token_config(weekly_tokens=1000000,per_slot_tokens=1000000,per_slot_call_limit=1))
+            check_budget(self.app,p,self.token_config(weekly_tokens=1000000,per_slot_tokens=1000000,per_slot_call_limit=1,per_run_tokens=300000))
         with self.assertRaisesRegex(GuardBlocked,'call_limit_week'):
-            check_budget(self.app,p,self.token_config(weekly_tokens=1000000,per_slot_tokens=1000000,weekly_call_limit=1))
+            check_budget(self.app,p,self.token_config(weekly_tokens=1000000,per_slot_tokens=1000000,weekly_call_limit=1,per_run_tokens=300000))
     def test_normal_fourteen_slot_run_fits_call_and_token_guards(self):
         from ai_guardrails import derive_token_budgets
         from model_adapter import schema

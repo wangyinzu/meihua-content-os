@@ -209,7 +209,7 @@ def check_budget(app,p,config):
     if not manual and weekly[0]+reservation>config.get('weekly_tokens',500000):raise GuardBlocked('token_budget_week')
     slot_key=p.get('slot_key')
     if slot_key:
-        slot=app.db.execute(f'SELECT {token_sql},COUNT(*) FROM ai_calls WHERE environment=? AND slot_key=?',(app.environment,slot_key)).fetchone()
+        slot=app.db.execute(f'SELECT {token_sql},COUNT(*) FROM ai_calls WHERE environment=? AND slot_key=? AND run_id=?',(app.environment,slot_key,run_id)).fetchone()
         if slot[1]>=config.get('per_slot_call_limit',15):raise GuardBlocked('call_limit_slot')
         if slot[0]+reservation>config.get('per_slot_tokens',1_000_000):raise GuardBlocked('token_budget_slot')
     emergency=config.get('emergency_usd_cap',EMERGENCY_USD_CAP)
