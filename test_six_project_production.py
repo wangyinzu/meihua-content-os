@@ -3,7 +3,8 @@ import tempfile
 from unittest.mock import patch
 from pathlib import Path
 
-from six_project_production import durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,retain_nine_visual_assets,transfer
+from ai_decision import validate_editor
+from six_project_production import REVIEW_INSTRUCTION,durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,retain_nine_visual_assets,review_payload,transfer
 from fixtures import init_mock
 
 
@@ -32,6 +33,35 @@ class SixProjectProductionTests(unittest.TestCase):
         from model_adapter import AIUnavailable
         with self.assertRaisesRegex(AIUnavailable,'visual_qualified_assets_below_nine'):
             retain_nine_visual_assets({'assets':[{'id':f'a{i}'} for i in range(9)]},observations[:-1])
+
+    def test_review_payload_keeps_editorial_evidence_and_human_rights_gate(self):
+        data={'account_bible':[{'rule':'no unsupported claims'}],
+              'history':[{'platform':'douyin','id':'private-id','data':{'project_id':'old','title':'old title','asset_hashes':['hash'],'external_id':'unused'}}],
+              'long_term_memory':{'note':'memory'}}
+        candidate={'facts':[{'id':'fact'}]};draft={'selected_project':'p','platforms':{'douyin':{'title':'draft','body':'text','asset_ids':['a'],'publication_limitation':'rights_pending','status':'hidden'}}}
+        observations=[{'asset_id':'a','description':'visible evidence','coverage_role':'cover','near_duplicate_with':[],'quality_ok':True,'project_relevant':True}]
+        payload=review_payload(data,candidate,draft,[{'id':'a'}],observations)
+        self.assertEqual(payload['draft']['platforms']['douyin']['publication_limitation'],'rights_pending')
+        self.assertNotIn('status',payload['draft']['platforms']['douyin'])
+        self.assertEqual(payload['evidence']['history'][0]['asset_hashes'],['hash'])
+        self.assertNotIn('external_id',payload['evidence']['history'][0])
+        self.assertNotIn('description',payload['all_visual_observations'][0])
+        self.assertIn('human Owner',REVIEW_INSTRUCTION);self.assertIn('exactly nine',REVIEW_INSTRUCTION)
+
+    def test_editor_contract_rejects_nested_templates_and_non_string_reason(self):
+        from model_adapter import AIUnavailable
+        assets=[{'id':f'a{i}'} for i in range(9)]
+        data={'eligible_projects':[{'id':'p','assets':assets,'facts':[{'id':'f'}],
+                                    'templates':{pl:{'rule_version':'v1','attribution':'source','source_url':'https://example.com'} for pl in ('douyin','xiaohongshu')}}]}
+        draft={'selected_project':'p','reason':'reviewed','risks':[],'confidence':0.8,'platforms':{}}
+        for pl in ('douyin','xiaohongshu'):
+            draft['platforms'][pl]={'title':'title','body':'body','attribution':'source','source_url':'https://example.com',
+                                    'asset_ids':[a['id'] for a in assets],'cover_asset':'a0','fact_ids':['f'],'platform':pl,
+                                    'rule_version':'v1'}
+        validate_editor(draft,data)
+        nested={**draft,'platforms':{pl:{'template':value} for pl,value in draft['platforms'].items()}}
+        with self.assertRaisesRegex(AIUnavailable,'missing_draft_field'):validate_editor(nested,data)
+        with self.assertRaisesRegex(AIUnavailable,'invalid_decision'):validate_editor({**draft,'reason':{'p':'bad'}},data)
 
     def test_missing_initial_revisions_are_created_from_composed_templates(self):
         class App:
