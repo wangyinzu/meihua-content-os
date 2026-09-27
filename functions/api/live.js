@@ -6,6 +6,9 @@ export function attachAssetRoutes(state){
  }
  return state;
 }
+export function liveStatus({paused,running,error,providerStatus}){
+ return paused?'Paused':running?'Working':error?'Degraded':providerStatus==='Healthy'?'Healthy':'Online';
+}
 export async function onRequestGet({request,env}){try{
  await authenticate(request,env);
  const [view,control,runs]=await Promise.all([file(env,'cockpit-view.json'),file(env,'control-plane.json'),github(env,'actions/runs?per_page=10')]);
@@ -18,7 +21,7 @@ export async function onRequestGet({request,env}){try{
  const running=state.cloud_runs.find(r=>r.status==='in_progress');
  state.active_steps=[];
  if(running){const jobs=await github(env,`actions/runs/${running.id}/jobs?per_page=10`);state.active_steps=jobs.jobs.flatMap(j=>(j.steps||[]).map(s=>({name:s.name,status:s.status,conclusion:s.conclusion,started_at:s.started_at,completed_at:s.completed_at})));}
- state.status=c.paused?'Paused':running?'Working':state.error?'Degraded':'Online';
+ state.status=liveStatus({paused:c.paused,running:Boolean(running),error:state.error,providerStatus:state.provider_status});
  state.runner={online_verified:Boolean(running),mode:'ephemeral_actions',last_runs:state.cloud_runs};
  return reply(state);
  }catch(e){return failure(e)}}
