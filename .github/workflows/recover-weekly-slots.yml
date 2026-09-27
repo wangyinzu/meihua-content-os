@@ -128,10 +128,11 @@ jobs:
         if: always()
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
       - name: Close run-owned Recovery AI gate
+        id: close_gate
         if: always() && steps.open_gate.outcome == 'success'
         env:
           RECOVERY_RUN_ID: ${{ github.run_id }}
         run: python cloud_weekly_gate.py off --run-id "$RECOVERY_RUN_ID"
-      - name: Refresh Control Center projection
-        if: always()
-        run: python cloud_cockpit_snapshot.py --root runtime --push
+      - name: Refresh Control Center projection after gate close
+        if: always() && steps.close_gate.outcome == 'success'
+        run: gh workflow run control-center-projection.yml --ref main
