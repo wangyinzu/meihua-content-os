@@ -34,8 +34,10 @@ class GuardTests(AITests):
     def test_reasoning_not_for_simple_task(self):
         with self.assertRaisesRegex(AIUnavailable,'reasoning_task'):self.adapter().call('screen','reasoning',{},self.now,'JSON')
     def test_hourly_guard(self):
-        a=self.adapter();a.call('screen','fast',{},self.now,'JSON')
-        with patch.dict('os.environ',{'MAX_AI_CALLS_PER_HOUR':'1'}):
+        a=self.adapter();a.app.ai_call_options={'manual_override':False,'trigger_source':'scheduler'}
+        windows=json.dumps({'timezone':'Asia/Shanghai','daily':[{'weekdays':[1,2,3,4,5,6,7],'start':'00:00','end':'23:59'}]})
+        with patch.dict('os.environ',{'MAX_AI_CALLS_PER_HOUR':'1','AI_RUN_WINDOWS':windows}):
+            a.call('screen','fast',{},self.now,'JSON')
             with self.assertRaisesRegex(GuardBlocked,'rate_limit_hour'):a.call('screen','fast',{'version':2},self.now,'JSON')
     def test_reasoning_usage_latency(self):
         def reply(*a):

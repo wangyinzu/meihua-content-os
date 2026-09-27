@@ -11,7 +11,7 @@ class BudgetResumeTests(UpstreamTests):
     def token_config(self,**updates):
         cfg=dict(ResponsesAdapter(self.app).config,per_run_tokens=100000,per_slot_tokens=100000,
                  weekly_tokens=200000,per_run_call_limit=30,per_slot_call_limit=15,
-                 weekly_call_limit=210,emergency_usd_cap=100)
+                 weekly_call_limit=210,emergency_usd_cap=130)
         cfg.update(updates);return cfg
     def test_normal_token_budget_ignores_historical_lifetime_usd_reservations(self):
         ResponsesAdapter(self.app);self.app.ai_run_id='run-new'
@@ -27,6 +27,43 @@ class BudgetResumeTests(UpstreamTests):
             check_budget(self.app,p,self.token_config(per_run_tokens=100))
         with self.assertRaisesRegex(GuardBlocked,'emergency_usd_cap'):
             check_budget(self.app,dict(p,estimated_total_tokens=1),self.token_config(emergency_usd_cap=1))
+    def test_manual_run_skips_periodic_limits_but_keeps_run_slot_and_usd_caps(self):
+        from model_adapter import schema
+        schema(self.app);self.app.ai_run_id='manual-run'
+        self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,run_id,slot_key,total_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            ('prior',self.now.isoformat(),'production','p','m','editor','prior','completed',100,1.5,'prior-run','old-slot',100))
+        self.app.db.commit()
+        config=self.token_config(daily_tokens=1,weekly_tokens=1,per_run_tokens=100,per_slot_tokens=100,
+                                 per_run_call_limit=84,per_slot_call_limit=15,weekly_call_limit=1,
+                                 per_hour_call_limit=1,per_day_call_limit=1)
+        call={'now':self.now,'estimated_cost':1.5,'estimated_total_tokens':50,'run_id':'manual-run','slot_key':'new-slot',
+              'manual_override':True,'trigger_source':'manual'}
+        with patch.dict('os.environ',{'MAX_AI_CALLS_PER_HOUR':'1','MAX_AI_CALLS_PER_DAY':'1'}):
+            check_budget(self.app,call,config)
+            with self.assertRaisesRegex(GuardBlocked,'rate_limit_hour'):
+                check_budget(self.app,dict(call,manual_override=False,trigger_source='scheduler'),config)
+        with self.assertRaisesRegex(GuardBlocked,'token_budget_run'):
+            check_budget(self.app,dict(call,estimated_total_tokens=101),config)
+        with self.assertRaisesRegex(GuardBlocked,'token_budget_slot'):
+            check_budget(self.app,call,{**config,'per_slot_tokens':49})
+        with self.assertRaisesRegex(GuardBlocked,'emergency_usd_cap'):
+            check_budget(self.app,dict(call,estimated_cost=131),config)
+    def test_manual_call_and_slot_caps_remain_hard_limits(self):
+        from model_adapter import schema
+        schema(self.app);slot='manual|day|primary'
+        config=self.token_config(per_run_call_limit=84,per_slot_call_limit=15,per_run_tokens=100000,
+                                 per_slot_tokens=100000,weekly_tokens=1,daily_tokens=1,weekly_call_limit=1)
+        call={'now':self.now,'estimated_cost':1,'estimated_total_tokens':1,'run_id':'manual-run','slot_key':slot,
+              'manual_override':True,'trigger_source':'manual'}
+        rows=[(f'run-{i}',self.now.isoformat(),'production','p','m','editor',str(i),'completed',1,None,None,'manual-run',slot,1,None) for i in range(84)]
+        self.app.db.executemany('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,error_code,run_id,slot_key,total_tokens,cached_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',rows)
+        self.app.db.commit()
+        with self.assertRaisesRegex(GuardBlocked,'call_limit_run'):check_budget(self.app,call,config)
+        self.app.db.execute('DELETE FROM ai_calls WHERE run_id="manual-run"')
+        rows=[(f'slot-{i}',self.now.isoformat(),'production','p','m','editor',str(i),'completed',1,None,None,'old-run',slot,1,None) for i in range(15)]
+        self.app.db.executemany('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost,error_code,run_id,slot_key,total_tokens,cached_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',rows)
+        self.app.db.commit()
+        with self.assertRaisesRegex(GuardBlocked,'call_limit_slot'):check_budget(self.app,call,config)
     def test_budget_guard_logs_reason_token_limits_and_run_call_delta(self):
         import json
         from datetime import timedelta
@@ -124,6 +161,17 @@ class BudgetResumeTests(UpstreamTests):
         with patch.dict('os.environ',{'MAX_AI_CALLS_PER_HOUR':'100','MAX_AI_CALLS_PER_DAY':'100'}):
             with self.assertRaisesRegex(GuardBlocked,'call_limit_run'):
                 check_budget(self.app,p,cfg)
+    def test_guard_caps_cover_normal_fourteen_slot_run(self):
+        from ai_guardrails import derive_token_budgets
+        cfg=derive_token_budgets([{'task':'visual_analysis','reserved_tokens':68800},
+                                  {'task':'editor','reserved_tokens':53121},
+                                  {'task':'review','reserved_tokens':62420}])
+        slot_tokens=3*(2*cfg['per_call_token_caps']['visual_analysis']+
+                       cfg['per_call_token_caps']['editor']+2*cfg['per_call_token_caps']['review'])
+        self.assertLessEqual(slot_tokens,cfg['per_slot_tokens'])
+        self.assertLessEqual(14*cfg['per_slot_tokens'],cfg['per_run_tokens'])
+        self.assertEqual((cfg['per_run_call_limit'],cfg['per_slot_call_limit'],cfg['weekly_call_limit']),(84,15,210))
+        self.assertGreaterEqual(cfg['emergency_usd_cap'],cfg['per_run_call_limit']*1.5)
     def test_legacy_completed_calls_migrate_without_erasing_unknown_actual_cost(self):
         from model_adapter import schema
         self.app.db.executescript('''CREATE TABLE ai_calls(id TEXT PRIMARY KEY,at TEXT NOT NULL,environment TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,task TEXT NOT NULL,input_hash TEXT NOT NULL,state TEXT NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost REAL,reserved_tokens INTEGER NOT NULL,reserved_cost REAL,error_code TEXT);
@@ -208,7 +256,7 @@ class BudgetResumeTests(UpstreamTests):
         p={'now':datetime.now(timezone.utc),'estimated_cost':1.5,'estimated_total_tokens':1,'run_id':self.app.ai_run_id,'slot_key':None}
         check_budget(self.app,p,self.token_config())
         with self.assertRaisesRegex(GuardBlocked,'emergency_usd_cap'):
-            check_budget(self.app,dict(p,estimated_cost=101),self.token_config())
+            check_budget(self.app,dict(p,estimated_cost=131),self.token_config())
     def test_legacy_reservation_is_not_a_lifetime_token_guard(self):
         ResponsesAdapter(self.app);self.app.ai_run_id='fresh-run'
         self.app.db.execute('INSERT INTO ai_calls(id,at,environment,provider,model,task,input_hash,state,reserved_tokens,reserved_cost) VALUES(?,?,?,?,?,?,?,?,?,?)',

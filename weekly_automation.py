@@ -20,6 +20,7 @@ TOKEN_BUDGET_VERSION=2
 
 def authorize_budget(root):
     path=Path(root)/'live_ai'/'ai_config.json';config=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    from ai_guardrails import EMERGENCY_USD_CAP
     if config.get('token_budget_version')!=TOKEN_BUDGET_VERSION:
         from ai_guardrails import derive_token_budgets
         dbpath=Path(root)/'live_ai'/'content.sqlite';calls=[]
@@ -38,8 +39,10 @@ def authorize_budget(root):
         legacy={k:config.get(k) for k in ('daily_cost','weekly_cost','dry_run_total_cost') if config.get(k) is not None}
         if legacy:config.setdefault('legacy_usd_budget',legacy)
         config.update(daily_cost=None,weekly_cost=None,dry_run_total_cost=None,usd_budget_mode='emergency_per_run')
-        config.setdefault('emergency_usd_cap',100)
+        config['emergency_usd_cap']=EMERGENCY_USD_CAP
         path.parent.mkdir(parents=True,exist_ok=True);path.write_text(dump(config),encoding='utf-8')
+    if config.get('emergency_usd_cap')!=EMERGENCY_USD_CAP:
+        config['emergency_usd_cap']=EMERGENCY_USD_CAP;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(dump(config),encoding='utf-8')
     return {k:config[k] for k in ('per_call_token_caps','per_slot_tokens','per_run_tokens','daily_tokens','weekly_tokens','per_run_call_limit','per_hour_call_limit','per_day_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap')}
 
 def budget_snapshot(app,now,run_id):
@@ -59,7 +62,7 @@ def budget_snapshot(app,now,run_id):
             'run_usd_actual':run[3],'run_usd_estimated_or_reserved':run[2],
             'weekly_usd_actual':week[3],'weekly_usd_estimated_or_reserved':week[2],
             'run_tokens_limit':cfg.get('per_run_tokens'),'weekly_tokens_limit':cfg.get('weekly_tokens'),
-            'emergency_usd_cap':cfg.get('emergency_usd_cap',100),'publishing_disabled':True}
+            'emergency_usd_cap':cfg.get('emergency_usd_cap',130),'publishing_disabled':True}
 
 def schema(app):
     app.db.executescript('''
@@ -157,7 +160,11 @@ def notify_projection():
     subprocess.run(['gh','workflow','run','control-center-projection.yml','--ref','main'],
                    capture_output=True,text=True,timeout=30,check=False)
 
-def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None):
+def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None,manual_run=False):
+    if recovery and manual_run:raise ValueError('recovery_and_manual_run_are_mutually_exclusive')
+    if recovery or manual_run:
+        if os.environ.get('GITHUB_ACTIONS')=='true' and (os.environ.get('GITHUB_EVENT_NAME')!='workflow_dispatch' or os.environ.get('MEIHUA_MANUAL_RUN_ENABLED')!='true'):
+            raise ValueError('manual_run_requires_explicit_dispatch')
     now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai')
     try:
         from model_adapter import schema as ai_schema
@@ -191,7 +198,7 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
                         return {'plan_id':plan['id'],'state':'paused','completed':done,'failed':failed,'results':results,'reason':str(exc),'publishing_disabled':True}
                     raise
             failure=None
-            try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=not recovery)
+            try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=not (recovery or manual_run))
             except Exception as exc:
                 progress=getattr(app,'production_progress',{})
                 failure={'stage':progress.get('stage','production'),'exception_type':getattr(exc,'cause_type',None) or type(exc).__name__,
@@ -233,13 +240,13 @@ def swap(app,plan_id,day):
         app.db.execute("UPDATE weekly_slots SET day=?,role='backup' WHERE plan_id=? AND day=?",(day,plan_id,temporary))
         app.event('weekly_primary_swapped',{'plan_id':plan_id,'day':day})
 
-def execute(root,force=False):
+def execute(root,force=False,manual_run=False):
     root=Path(root);result=supply(root,force=force)
-    if result.get('state')=='producing' or result.get('reused'):result=run(root)
+    if result.get('state')=='producing' or result.get('reused'):result=run(root,manual_run=manual_run)
     GitHubBranchStore().save(export_state(root));return result
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');a=p.parse_args()
     numbers=[int(x) for x in a.slot_numbers.split(',')] if a.slot_numbers else None
-    result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers) if a.command=='run' else execute(a.root,a.force)
+    result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
     print(json.dumps(result,ensure_ascii=False))

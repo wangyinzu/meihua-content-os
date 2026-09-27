@@ -48,8 +48,10 @@ class UpstreamTests(unittest.TestCase):
         with self.assertRaisesRegex(AIUnavailable,'upstream_error'):self.invoke(fail)
         self.assertEqual(len(self.calls),3)
     def test_frequency_rechecked(self):
+        self.app.ai_call_options={'manual_override':False,'trigger_source':'scheduler'}
         def fail():raise SupplierUpstreamError()
-        with patch.dict(os.environ,{'MAX_AI_CALLS_PER_HOUR':'1'}):
+        windows='{"timezone":"Asia/Shanghai","daily":[{"weekdays":[1,2,3,4,5,6,7],"start":"00:00","end":"23:59"}]}'
+        with patch.dict(os.environ,{'MAX_AI_CALLS_PER_HOUR':'1','AI_RUN_WINDOWS':windows}):
             with self.assertRaisesRegex(GuardBlocked,'rate_limit_hour'):self.invoke(fail)
         self.assertEqual(len(self.calls),1)
     def test_other_errors_not_retried(self):

@@ -43,7 +43,7 @@ def settings(app):
               'weekly_cost': None, 'safety_reserve': .25, 'warning_ratio': .8,
               'per_run_tokens':100000,'per_slot_tokens':1000000,'per_run_call_limit':30,
               'per_hour_call_limit':10,'per_day_call_limit':30,
-              'per_slot_call_limit':15,'weekly_call_limit':210,'emergency_usd_cap':100,
+              'per_slot_call_limit':15,'weekly_call_limit':210,'emergency_usd_cap':130,
               'per_call_token_caps':{},
               'reasoning_effort':{'fast':'medium','main':'medium','reasoning':'medium'},
               'max_output_tokens': 4000, 'max_input_bytes': 100000,
@@ -230,7 +230,7 @@ class ResponsesAdapter:
                 if admission and cost is not None:
                     from ai_guardrails import log_guard_event
                     spent=self.app.db.execute('SELECT COALESCE(SUM(COALESCE(cost,budget_cost,reserved_cost,0)),0) FROM ai_calls WHERE environment=? AND run_id=?',(self.app.environment,admission['run_id'])).fetchone()[0]
-                    if spent>self.config.get('emergency_usd_cap',100):
+                    if spent>self.config.get('emergency_usd_cap',130):
                         log_guard_event(self.app,admission['task_type'],'emergency_usd_cap',self.config)
                         raise AIUnavailable('emergency_usd_cap')
                 if admission and ((it is not None and it>admission['estimated_input_tokens']) or (ot is not None and ot>admission['max_output_tokens']) or (admission['per_call_token_limit'] is not None and total is not None and total>admission['per_call_token_limit'])):raise AIUnavailable('returned_usage_exceeds_token_guard')

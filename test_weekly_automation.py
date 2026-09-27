@@ -37,19 +37,33 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual(limits['per_call_token_caps'],{'visual_analysis':86000,'editor':62500,'review':75000})
         self.assertEqual((limits['per_slot_tokens'],limits['per_run_tokens'],limits['daily_tokens'],limits['weekly_tokens']),(1153500,16149000,16149000,16149000))
         self.assertEqual((limits['per_run_call_limit'],limits['per_hour_call_limit'],limits['per_day_call_limit'],limits['per_slot_call_limit'],limits['weekly_call_limit']),(84,84,84,15,210))
-        self.assertEqual(limits['emergency_usd_cap'],100)
+        self.assertEqual(limits['emergency_usd_cap'],130)
         config=json.loads(path.read_text())
+        self.assertEqual(config['emergency_usd_cap'],130)
         self.assertEqual((config['dry_run_total_cost'],config['daily_cost'],config['weekly_cost']),(None,None,None))
         self.assertEqual(config['legacy_usd_budget'],{'daily_cost':25,'weekly_cost':25,'dry_run_total_cost':25})
         self.assertEqual(config['supplier_enforced_total_usd'],5)
         self.assertEqual(config['token_budget_version'],2)
+    def test_existing_v2_budget_syncs_emergency_cap_without_changing_token_caps(self):
+        import json
+        path=self.root/'live_ai'/'ai_config.json'
+        original={'token_budget_version':2,'emergency_usd_cap':100,'per_call_token_caps':{'editor':66402},
+                  'per_slot_tokens':1183356,'per_run_tokens':16566984,'daily_tokens':16566984,'weekly_tokens':16566984,
+                  'per_run_call_limit':84,'per_hour_call_limit':84,'per_day_call_limit':84,'per_slot_call_limit':15,'weekly_call_limit':210}
+        path.write_text(json.dumps(original),encoding='utf-8')
+        limits=authorize_budget(Path(os.path.relpath(self.root,Path.cwd())))
+        updated=json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(updated['emergency_usd_cap'],130)
+        self.assertEqual({k:v for k,v in updated.items() if k!='emergency_usd_cap'},
+                         {k:v for k,v in original.items() if k!='emergency_usd_cap'})
+        self.assertEqual(limits['per_slot_tokens'],original['per_slot_tokens'])
     def test_control_center_projects_token_budget_and_emergency_cap(self):
         import json
         path=self.root/'live_ai'/'ai_config.json'
         path.write_text(json.dumps({'weekly_tokens':1000,'daily_tokens':200,'per_run_tokens':300,
             'per_slot_tokens':100,'per_call_token_caps':{'editor':50},'weekly_call_limit':210,
             'per_run_call_limit':84,'per_hour_call_limit':84,'per_day_call_limit':84,
-            'emergency_usd_cap':100,'publishing_disabled':True}))
+            'emergency_usd_cap':130,'publishing_disabled':True}))
         value,_=projection(self.root/'live_ai','local')
         self.assertEqual(value['token_budget']['budget_tokens'],1000)
         self.assertEqual(value['token_budget']['remaining_tokens'],1000)
@@ -58,7 +72,7 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertIsNone(value['token_budget']['reasoning_tokens'])
         self.assertEqual(value['limits']['per_call_token_caps'],{'editor':50})
         self.assertEqual((value['limits']['per_run_call_limit'],value['limits']['per_hour_call_limit'],value['limits']['per_day_call_limit']),(84,84,84))
-        self.assertEqual(value['token_budget']['emergency_usd_cap_per_run'],100)
+        self.assertEqual(value['token_budget']['emergency_usd_cap_per_run'],130)
         self.assertTrue(value['controls']['publishing_disabled'])
     def test_supply_checkpoint_survives_for_daily_resume(self):
         plan=create_supply_checkpoint(self.app,self.now)
@@ -127,6 +141,22 @@ class WeeklyAutomationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'recovery_slots_not_recoverable'):
             run(self.root,self.now,lambda *args,**kwargs:calls.append(args),persist=False,recovery=True,plan_id=plan,slot_numbers=[1])
         self.assertEqual(calls,[])
+    def test_manual_weekly_run_uses_manual_scope_without_changing_slot_selection(self):
+        plan=create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
+        def producer(app,pid,now,auto_approve,automated):
+            calls.append((pid,automated));return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
+        result=run(self.root,self.now,producer,persist=False,manual_run=True)
+        self.assertEqual(len(calls),14);self.assertTrue(all(not automated for _,automated in calls))
+        self.assertEqual(result['plan_id'],plan)
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+    def test_manual_weekly_mode_rejects_unconfirmed_github_invocation(self):
+        plan=create_plan(self.app,self.ids,self.now);self.app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(plan,));self.app.db.commit();self.app.close()
+        with patch.dict(os.environ,{'GITHUB_ACTIONS':'true','GITHUB_EVENT_NAME':'schedule','MEIHUA_MANUAL_RUN_ENABLED':'false'}):
+            with self.assertRaisesRegex(ValueError,'manual_run_requires_explicit_dispatch'):
+                run(self.root,self.now,self.producer,persist=False,manual_run=True)
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
     def test_recovery_persists_stage_and_safe_exception_details(self):
         from model_adapter import AIUnavailable
         plan=create_plan(self.app,self.ids,self.now)

@@ -16,7 +16,7 @@ RETRIES_PER_STAGE=3
 WEEKLY_SLOT_COUNT=14
 EXPECTED_WEEKLY_RUN_CALLS=67
 CALL_HEADROOM=1.25
-EMERGENCY_USD_CAP=100
+EMERGENCY_USD_CAP=130
 
 
 def derive_token_budgets(calls,per_run_calls=None):
@@ -191,20 +191,22 @@ def check_budget(app,p,config):
         if type(value) not in (int,float) or not math.isfinite(value) or value<=0:raise GuardBlocked('invalid_budget:'+key)
     starts={'hour':now-timedelta(hours=1),'day':local.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)}
     starts['week']=(local.replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(days=local.weekday())).astimezone(timezone.utc)
-    for name,key,limit in [('hour','MAX_AI_CALLS_PER_HOUR',config['per_hour_call_limit']),('day','MAX_AI_CALLS_PER_DAY',config['per_day_call_limit'])]:
-        count=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts[name].isoformat())).fetchone()[0]
-        if count>=number(key,limit,True):raise GuardBlocked('rate_limit_'+name)
+    manual=p.get('manual_override') is True and p.get('trigger_source')=='manual'
+    if not manual:
+        for name,key,limit in [('hour','MAX_AI_CALLS_PER_HOUR',config['per_hour_call_limit']),('day','MAX_AI_CALLS_PER_DAY',config['per_day_call_limit'])]:
+            count=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts[name].isoformat())).fetchone()[0]
+            if count>=number(key,limit,True):raise GuardBlocked('rate_limit_'+name)
     token_sql='COALESCE(SUM(COALESCE(total_tokens,input_tokens+output_tokens,reserved_tokens)),0)'
     run=app.db.execute(f'SELECT {token_sql},COUNT(*) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,run_id)).fetchone()
     weekly=app.db.execute(f'SELECT {token_sql},COUNT(*) FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts['week'].isoformat())).fetchone()
     daily=app.db.execute(f'SELECT {token_sql} FROM ai_calls WHERE environment=? AND at>=?',(app.environment,starts['day'].isoformat())).fetchone()[0]
     run_calls=number('MAX_AI_CALLS_PER_RUN',config.get('per_run_call_limit',30),True)
     if run[1]>=run_calls:raise GuardBlocked('call_limit_run')
-    if weekly[1]>=config.get('weekly_call_limit',210):raise GuardBlocked('call_limit_week')
+    if not manual and weekly[1]>=config.get('weekly_call_limit',210):raise GuardBlocked('call_limit_week')
     reservation=p.get('estimated_total_tokens',p.get('estimated_input_tokens',0)+p.get('max_output_tokens',0))
     if run[0]+reservation>config.get('per_run_tokens',config.get('daily_tokens',100000)):raise GuardBlocked('token_budget_run')
-    if daily+reservation>config.get('daily_tokens',100000):raise GuardBlocked('token_budget_day')
-    if weekly[0]+reservation>config.get('weekly_tokens',500000):raise GuardBlocked('token_budget_week')
+    if not manual and daily+reservation>config.get('daily_tokens',100000):raise GuardBlocked('token_budget_day')
+    if not manual and weekly[0]+reservation>config.get('weekly_tokens',500000):raise GuardBlocked('token_budget_week')
     slot_key=p.get('slot_key')
     if slot_key:
         slot=app.db.execute(f'SELECT {token_sql},COUNT(*) FROM ai_calls WHERE environment=? AND slot_key=?',(app.environment,slot_key)).fetchone()

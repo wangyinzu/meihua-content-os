@@ -10,6 +10,11 @@ on:
         required: false
         default: false
         type: boolean
+      manual_run_enabled:
+        description: Explicitly run the active Weekly checkpoint without periodic production limits
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: write
   actions: write
@@ -23,6 +28,7 @@ jobs:
     timeout-minutes: 180
     env:
       GH_TOKEN: ${{ github.token }}
+      MEIHUA_MANUAL_RUN_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.manual_run_enabled }}
       CLOUD_CHECKPOINT_MAX_MB: '128'
       AI_PROVIDER: openai_compatible
       AI_BASE_URL: https://zz.liulianggu.com.cn/v1
@@ -86,9 +92,10 @@ jobs:
           db.row_factory=sqlite3.Row
           active=db.execute("SELECT id FROM weekly_plans WHERE state IN ('producing','recoverable') ORDER BY week_start DESC LIMIT 1").fetchone()
           production_day=datetime.now(timezone.utc).astimezone(ZoneInfo('Asia/Shanghai')).weekday() in (4,5,6)
+          manual=os.environ.get('MEIHUA_MANUAL_RUN_ENABLED')=='true'
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:
             out.write('plan_id='+(active['id'] if active else '')+'\n')
-            out.write('active='+('true' if active and production_day else 'false')+'\n')
+            out.write('active='+('true' if active and (production_day or manual) else 'false')+'\n')
           PY
       - name: Apply derived Token-first Weekly budget
         if: steps.checkpoint.outputs.active == 'true'
@@ -122,7 +129,7 @@ jobs:
               raise SystemExit('durable_per_call_token_guard_invalid')
           if config['per_run_tokens']<14*config['per_slot_tokens'] or config['per_run_tokens']>min(config['daily_tokens'],config['weekly_tokens']):
               raise SystemExit('durable_token_guard_inconsistent')
-          if config['emergency_usd_cap']!=100 or config.get('usd_budget_mode')!='emergency_per_run':
+          if config['emergency_usd_cap']!=130 or config.get('usd_budget_mode')!='emergency_per_run':
               raise SystemExit('durable_emergency_usd_cap_invalid')
           if any(config.get(key) is not None for key in ('daily_cost','weekly_cost','dry_run_total_cost')):
               raise SystemExit('legacy_usd_budget_still_admission_guard')
@@ -169,7 +176,10 @@ jobs:
           PY
       - name: Continue only missing weekly stages
         if: steps.checkpoint.outputs.active == 'true'
-        run: python weekly_automation.py run --root runtime
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          MEIHUA_MANUAL_RUN_ENABLED: ${{ env.MEIHUA_MANUAL_RUN_ENABLED }}
+        run: python weekly_automation.py run --root runtime ${{ env.MEIHUA_MANUAL_RUN_ENABLED == 'true' && '--manual-run' || '' }}
       - name: Persist final checkpoint
         if: always() && steps.autonomy.outputs.enabled == 'true'
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"

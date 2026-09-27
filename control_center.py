@@ -149,7 +149,7 @@ def projection(root,source='cloud'):
         'usd_actual':reported_sum(week_calls,'actual_cost'),
         'usd_estimated_or_reserved':reported_sum(week_calls,'usd_estimated_or_reserved'),
         'usd_unknown_calls':sum(c.get('cost') is None for c in week_calls),
-        'emergency_usd_cap_per_run':ai.get('emergency_usd_cap',100)}
+        'emergency_usd_cap_per_run':ai.get('emergency_usd_cap',130)}
     model_names=sorted({c['model'] for c in calls})
     weekly=[];plan=next(iter(sorted(t.get('weekly_plans',[]),key=lambda x:x['week_start'],reverse=True)),None)
     if plan:
