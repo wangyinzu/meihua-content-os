@@ -24,7 +24,7 @@ def authorize_budget(root):
         from ai_guardrails import derive_token_budgets
         dbpath=Path(root)/'live_ai'/'content.sqlite';calls=[]
         if dbpath.exists():
-            db=sqlite3.connect(dbpath.as_uri()+'?mode=ro',uri=True);db.row_factory=sqlite3.Row
+            db=sqlite3.connect(dbpath.resolve().as_uri()+'?mode=ro',uri=True);db.row_factory=sqlite3.Row
             try:
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_calls'").fetchone():
                     cols={r['name'] for r in db.execute('PRAGMA table_info(ai_calls)')}

@@ -33,7 +33,7 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.app.db.commit()
         path=self.root/'live_ai'/'ai_config.json';path.write_text('{"token_budget_version":1,"per_run_tokens":2580000,"dry_run_total_cost":25,"daily_cost":25,"weekly_cost":25,"supplier_enforced_total_usd":5}')
         import json
-        limits=authorize_budget(self.root)
+        limits=authorize_budget(Path(os.path.relpath(self.root,Path.cwd())))
         self.assertEqual(limits['per_call_token_caps'],{'visual_analysis':86000,'editor':62500,'review':75000})
         self.assertEqual((limits['per_slot_tokens'],limits['per_run_tokens'],limits['daily_tokens'],limits['weekly_tokens']),(1153500,16149000,16149000,16149000))
         self.assertEqual((limits['per_run_call_limit'],limits['per_hour_call_limit'],limits['per_day_call_limit'],limits['per_slot_call_limit'],limits['weekly_call_limit']),(84,84,84,15,210))
