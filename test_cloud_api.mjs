@@ -39,5 +39,7 @@ assert.equal(routed.projects[0].assets[0].public_image,'/api/asset?id=asset-one'
 assert.equal(liveStatus({providerStatus:'Healthy'}),'Healthy');assert.equal(liveStatus({providerStatus:'Healthy',error:'TimeoutError'}),'Degraded');assert.equal(liveStatus({providerStatus:'Healthy',paused:true}),'Paused');assert.equal(liveStatus({providerStatus:'Healthy',running:true}),'Working');count++;
 const ui=readFileSync(new URL('./control-center/app.js',import.meta.url),'utf8');
 assert.match(ui,/journalLimit=6/);assert.match(ui,/id="journalMore"/);count++;
+const contentPage=ui.match(/function finalDraft[\s\S]*?function bindFinalPackages[^\n]*/)[0];
+assert.match(contentPage,/data\.content_library/);assert.match(contentPage,/暂无最终稿/);assert.match(contentPage,/s\.independent_review\?\.status/);assert.doesNotMatch(contentPage,/production_records|attribution|source_url|blocked|recoverable/);count++;
 assert.match(ui,/getBoundingClientRect\(\).*e\.clientX<r\.left/);count++;
 console.log(count+' cloud API security assertions passed');
