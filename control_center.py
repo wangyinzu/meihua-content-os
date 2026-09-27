@@ -57,9 +57,9 @@ def projection(root,source='cloud'):
         c['usd_estimated_or_reserved']=c.get('budget_cost') if c.get('budget_cost') is not None else c.get('reserved_cost')
         a=admit.get(c['id'],{});c.update({k:a.get(k) for k in ('content_id','task_type','trigger_source','manual_override','input_version')})
     calls.sort(key=lambda c:c['at'])
-    events=t.get('events',[]);last_report={}
+    events=t.get('events',[]);last_report={};last_report_at=None
     for e in reversed(events):
-        if e['kind']=='nine_image_real_ai_result':last_report=decode(e['data']);break
+        if e['kind']=='nine_image_real_ai_result':last_report=decode(e['data']);last_report_at=e['created_at'];break
     assets=[];image_map={}
     for a in t.get('assets',[]):
         d=decode(a['data']);entry={'id':a['id'],'project_id':a['project_id'],'sha256':d.get('sha256'),'pixels':d.get('pixels'),'excluded':d.get('editorial_exclusion'),'source_url':d.get('source_url'),'origin':d.get('origin'),'visual':None,'available':False}
@@ -102,7 +102,23 @@ def projection(root,source='cloud'):
     previews={};gate=last_report.get('review',{})
     # Only an actual completed report can provide final drafts; templates are not AI output.
     if last_report.get('status') in ('needs_approval','production_complete') and last_report.get('preview') and all(len(d.get('asset_ids',[]))>=9 and gate.get(pl,{}).get('image_check',{}).get('effective_count',0)>=9 for pl,d in last_report['preview'].items()):previews=last_report['preview']
-    latest_error=last_report.get('error') or (calls[-1].get('error_code') if calls else None)
+    def event_time(value):
+        if not value:return datetime.min.replace(tzinfo=timezone.utc)
+        try:parsed=datetime.fromisoformat(value.replace('Z','+00:00'))
+        except (TypeError,ValueError):return datetime.min.replace(tzinfo=timezone.utc)
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    latest_error=last_report.get('error');latest_error_at=last_report_at
+    if calls and calls[-1].get('state')=='failed' and calls[-1].get('error_code'):
+        if event_time(calls[-1].get('at'))>=event_time(latest_error_at):
+            latest_error=calls[-1]['error_code'];latest_error_at=calls[-1].get('at')
+    success_times=[event_time(c.get('at')) for c in calls if c.get('state')=='completed']
+    for e in events:
+        if e.get('kind')!='weekly_plan_checkpoint':continue
+        checkpoint=decode(e.get('data')) or {}
+        if checkpoint.get('state')=='production_complete' and checkpoint.get('failed',0)==0:
+            success_times.append(event_time(e.get('created_at')))
+    latest_success_at=max(success_times+[datetime.min.replace(tzinfo=timezone.utc)])
+    if latest_success_at>event_time(latest_error_at):latest_error=None
     latest_failed=next((c for c in reversed(calls) if c['state']=='failed'),None)
     retry_count=sum(c['state']=='failed' and latest_failed and c['input_hash']==latest_failed['input_hash'] for c in calls)
     visual_count=sum(bool(a['visual']) for a in assets)
@@ -163,7 +179,8 @@ def projection(root,source='cloud'):
     weekly_plan={'plan':dict(plan) if plan else None,'slots':weekly}
     candidate_count=sum(p['inventory_class']=='production_candidate_inventory' for p in projects)
     cleared_count=sum(p['publishable'] for p in projects)
-    output={'origin':origin,'source':source,'status':'Paused' if settings.get('paused') else ('Degraded' if latest_error else 'Online'),'provider_status':'Degraded' if latest_error else 'Unknown','error':latest_error,'retry_count':retry_count,'recoverable':bool(latest_error and retry_count<3),'paused':bool(settings.get('paused')),'projects':projects,'inventory':{'production_candidate_inventory':candidate_count,'publish_cleared_inventory':cleared_count,'qualified_projects':candidate_count},'selected_project':selected['id'] if selected else None,'content_id':cid,'stages':[{'name':n,'label':l,'state':s} for n,l,s in stages],'previews':previews,'gate':gate,'weekly_plan':weekly_plan,'calls':calls,'token_budget':token_budget,'journal':journal[:60],'memory':memory,'history':[dict(r,data=decode(r['data'])) for r in t.get('history',[])],'queue':t.get('queue',[]),'snapshots':[r for r in t.get('snapshots',[]) if decode(r.get('data',{})).get('source')==('mock' if source=='mock' else 'official')],'models':model_names,'limits':{k:ai.get(k) for k in ('per_call_token_caps','per_slot_tokens','per_run_tokens','daily_tokens','weekly_tokens','per_run_call_limit','per_hour_call_limit','per_day_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap','timeout_seconds','maximum_attempts')},'controls':{'ai_enabled':config.get('ai_enabled',False),'discovery_enabled':config.get('public_collection',{}).get('enabled',False),'publishing_disabled':config.get('publishing_disabled',True),'autonomy':config.get('autonomy'),'local_only':True},'notices':[{'id':n['id'],'message':n['message'],'severity':n['severity']} for n in t.get('notices',[]) if not n.get('ack_at')],'runner':{'leases':t.get('leases',[]),'last_runs':t.get('runtime_runs',[])[-3:],'online_verified':False},'backups':[{'at':e['created_at'],'kind':e['kind']} for e in events if e['kind'] in ('backup_verified','restored_paused')][-5:]}
+    current_success=latest_success_at>datetime.min.replace(tzinfo=timezone.utc)
+    output={'origin':origin,'source':source,'status':'Paused' if settings.get('paused') else ('Degraded' if latest_error else ('Healthy' if current_success else 'Online')),'provider_status':'Degraded' if latest_error else ('Healthy' if current_success else 'Unknown'),'error':latest_error,'retry_count':retry_count if latest_error else 0,'recoverable':bool(latest_error and retry_count<3),'paused':bool(settings.get('paused')),'projects':projects,'inventory':{'production_candidate_inventory':candidate_count,'publish_cleared_inventory':cleared_count,'qualified_projects':candidate_count},'selected_project':selected['id'] if selected else None,'content_id':cid,'stages':[{'name':n,'label':l,'state':s} for n,l,s in stages],'previews':previews,'gate':gate,'weekly_plan':weekly_plan,'calls':calls,'token_budget':token_budget,'journal':journal[:60],'memory':memory,'history':[dict(r,data=decode(r['data'])) for r in t.get('history',[])],'queue':t.get('queue',[]),'snapshots':[r for r in t.get('snapshots',[]) if decode(r.get('data',{})).get('source')==('mock' if source=='mock' else 'official')],'models':model_names,'limits':{k:ai.get(k) for k in ('per_call_token_caps','per_slot_tokens','per_run_tokens','daily_tokens','weekly_tokens','per_run_call_limit','per_hour_call_limit','per_day_call_limit','per_slot_call_limit','weekly_call_limit','emergency_usd_cap','timeout_seconds','maximum_attempts')},'controls':{'ai_enabled':config.get('ai_enabled',False),'discovery_enabled':config.get('public_collection',{}).get('enabled',False),'publishing_disabled':config.get('publishing_disabled',True),'autonomy':config.get('autonomy'),'local_only':True},'notices':[{'id':n['id'],'message':n['message'],'severity':n['severity']} for n in t.get('notices',[]) if not n.get('ack_at')],'runner':{'leases':t.get('leases',[]),'last_runs':t.get('runtime_runs',[])[-3:],'online_verified':False},'backups':[{'at':e['created_at'],'kind':e['kind']} for e in events if e['kind'] in ('backup_verified','restored_paused')][-5:]}
     output['binding']=hashlib.sha256(json.dumps([source,settings.get('paused'),config],sort_keys=True).encode()).hexdigest()
     return clean(output),image_map
 

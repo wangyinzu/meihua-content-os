@@ -74,6 +74,16 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual((value['limits']['per_run_call_limit'],value['limits']['per_hour_call_limit'],value['limits']['per_day_call_limit']),(84,84,84))
         self.assertEqual(value['token_budget']['emergency_usd_cap_per_run'],130)
         self.assertTrue(value['controls']['publishing_disabled'])
+    def test_successful_weekly_checkpoint_clears_older_provider_error(self):
+        create_plan(self.app,self.ids,self.now)
+        with self.app.db:self.app.event('nine_image_real_ai_result',{'status':'recoverable','error':'TimeoutError'})
+        result=run(self.root,self.now,self.producer,persist=False)
+        self.assertEqual((result['state'],result['completed'],result['failed']),('production_complete',14,0))
+        value,_=projection(self.root/'live_ai','local')
+        self.assertEqual(value['status'],'Healthy')
+        self.assertEqual(value['provider_status'],'Healthy')
+        self.assertIsNone(value['error'])
+        self.assertEqual(value['retry_count'],0)
     def test_supply_checkpoint_survives_for_daily_resume(self):
         plan=create_supply_checkpoint(self.app,self.now)
         checkpoint=active(self.app)
