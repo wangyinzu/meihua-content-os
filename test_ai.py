@@ -53,6 +53,13 @@ class AITests(unittest.TestCase):
         with self.assertRaises(AIBudgetExceeded):a.call('editor','main',{},self.now,'JSON')
         a.config['daily_tokens']=10000
         self.assertTrue(a.call('review','main',{},self.now,'JSON',critical=True)[0]['ok'])
+    def test_review_preparation_prompt_uses_only_the_two_allowed_dimensions(self):
+        from live_ai_dry_run import preparation_instruction
+        from nine_image_ai import REVIEW_INSTRUCTION
+        self.assertEqual(preparation_instruction('review','legacy broad review rules'),REVIEW_INSTRUCTION)
+        self.assertIn('image_text_mismatch',REVIEW_INSTRUCTION)
+        self.assertIn('content_quality',REVIEW_INSTRUCTION)
+        self.assertNotIn('verify every factual claim',REVIEW_INSTRUCTION)
     def test_unknown_usd_cost_does_not_block_token_admission(self):
         a=self.adapter();a.config['daily_cost']=1
         a.call('review','main',{},self.now,'JSON',critical=True)

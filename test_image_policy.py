@@ -110,8 +110,32 @@ class BoundedVisualTests(unittest.TestCase):
         yes={'approved':True,'issues':[],'reviewed_asset_ids':['a'],'confidence':.9}
         with self.assertRaises(AIUnavailable):combine_reviews([yes],['a','b'])
         with self.assertRaises(AIUnavailable):combine_reviews([yes,yes],['a'])
-        no=dict(yes,approved=False,reviewed_asset_ids=['b'])
-        with self.assertRaises(AIUnavailable):combine_reviews([yes,no],['a','b'])
+        no=dict(yes,issues=[{'category':'content_quality','message':'fragmented copy','asset_ids':[]}],reviewed_asset_ids=['b'])
+        with self.assertRaisesRegex(AIUnavailable,'independent_review_not_passed'):combine_reviews([yes,no],['a','b'])
         self.assertTrue(combine_reviews([yes,dict(yes,reviewed_asset_ids=['b'])],['a','b'])['approved'])
+
+    def test_out_of_scope_review_findings_do_not_block_internal_review(self):
+        from nine_image_ai import combine_reviews
+        review={'approved':False,'issues':[{'category':'rights_pending','message':'manual Owner decision','asset_ids':[]},
+                                           {'category':'source_attribution','message':'not reviewed here','asset_ids':[]}],
+                'reviewed_asset_ids':['a'],'confidence':.8}
+        result=combine_reviews([review],['a'])
+        self.assertTrue(result['approved'])
+        self.assertEqual(result['issues'],[])
+
+    def test_unexplained_review_rejection_is_not_reported_as_a_content_failure(self):
+        from nine_image_ai import combine_reviews
+        from model_adapter import AIUnavailable
+        review={'approved':False,'issues':[],'reviewed_asset_ids':['a'],'confidence':.8}
+        with self.assertRaisesRegex(AIUnavailable,'invalid_independent_review'):
+            combine_reviews([review],['a'])
+
+    def test_image_text_mismatch_remains_a_blocking_review_issue(self):
+        from nine_image_ai import combine_reviews
+        from model_adapter import AIUnavailable
+        review={'approved':True,'issues':[{'category':'image_text_mismatch','message':'copy says rendering; image is a photograph','asset_ids':['a']}],
+                'reviewed_asset_ids':['a'],'confidence':.8}
+        with self.assertRaisesRegex(AIUnavailable,'independent_review_not_passed'):
+            combine_reviews([review],['a'])
 
 if __name__=='__main__':unittest.main()

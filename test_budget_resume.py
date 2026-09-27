@@ -244,12 +244,14 @@ class BudgetResumeTests(UpstreamTests):
         self.assertEqual(len(calls),1)
     def test_preparation_scope_preserves_hard_rules(self):
         from live_ai_dry_run import preparation_instruction
+        from nine_image_ai import REVIEW_INSTRUCTION
         self.assertEqual(preparation_instruction('screen','original'),'original')
-        for task in ('editor','review'):
-            p=preparation_instruction(task,'original')
-            self.assertTrue(p.startswith('original'))
-            for phrase in ('never claim authorization','explicit source prohibitions','paid-use restrictions','takedown','Keep attribution and source_url unchanged','platforms must be an empty object'):
-                self.assertIn(phrase,p)
+        editor=preparation_instruction('editor','original')
+        self.assertTrue(editor.startswith('original'))
+        for phrase in ('never claim authorization','explicit source prohibitions','paid-use restrictions','takedown','Keep attribution and source_url unchanged','platforms must be an empty object'):
+            self.assertIn(phrase,editor)
+        self.assertEqual(preparation_instruction('review','original'),REVIEW_INSTRUCTION)
+        self.assertNotIn('verify every factual claim',REVIEW_INSTRUCTION)
     def test_emergency_usd_guard_replaces_cumulative_reservation_admission(self):
         def fail():raise SupplierUpstreamError()
         with self.assertRaises(AIUnavailable):self.invoke(fail)

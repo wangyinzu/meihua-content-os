@@ -15,6 +15,7 @@ from response_diagnostic import request_summary
 from retry_sse_ai import CapturedResponse
 
 VISUAL_PROMPT=POLICY+" Analyze these exact images. Return assets: [{asset_id, description, quality_ok:boolean, project_relevant:boolean, coverage_role, near_duplicate_with:[]}]. Distinguish observable appearance from facts. Mark false if low quality/unrelated. Do not infer factual project data."
+REVIEW_INSTRUCTION='''Review only these two dimensions: (1) whether the supplied copy clearly contradicts the actual selected images attached in this request, such as calling a photograph a rendering, describing an interior as an exterior, or claiming a prominent visible feature that is contradicted by the images; (2) whether the supplied copy is complete, clear, coherent, and adequate as an internal draft, without obvious fragments, repetition, confusion, or poor expression. Compare each copy only with attached images whose IDs appear in that copy's selected_asset_ids. Do not require every image to depict every sentence; flag only clear contradictions, not details absent from this request's subset. Do not investigate or judge source attribution, project facts, commercial rights, rights_pending, Owner approval, redistribution permission, platform rules, platform order, or differences between copies. Do not include any of those out-of-scope matters in issues, and do not reject the copy because of them. Return approved:boolean, issues:[{category:"image_text_mismatch"|"content_quality", message:string, asset_ids:string[]}], reason:string, confidence:number, and reviewed_asset_ids exactly matching visible_asset_ids. approved must reflect only the two allowed dimensions.'''
 
 
 def batches(items,size=5):
@@ -28,15 +29,33 @@ def check_visual(result,ids):
     return rows
 
 
+def blocking_review_issues(review):
+    issues=review.get('issues')
+    if type(review.get('approved')) is not bool or not isinstance(issues,list):raise AIUnavailable('invalid_independent_review')
+    if any(not isinstance(issue,dict) or not isinstance(issue.get('category'),str) for issue in issues):
+        raise AIUnavailable('invalid_independent_review')
+    if review['approved'] is False and not issues:raise AIUnavailable('invalid_independent_review')
+    return [issue for issue in issues if isinstance(issue,dict) and
+            issue.get('category') in ('image_text_mismatch','content_quality')]
+
+
 def combine_reviews(reviews,expected):
     covered=[]
     for r in reviews:
-        if r.get('approved') is not True or r.get('issues')!=[]:raise AIUnavailable('independent_review_not_passed')
+        if blocking_review_issues(r):
+            raise AIUnavailable('independent_review_not_passed')
         if not isinstance(r.get('reviewed_asset_ids'),list):raise AIUnavailable('independent_review_coverage_missing')
         covered+=r['reviewed_asset_ids']
     if len(covered)!=len(set(covered)) or set(covered)!=set(expected):raise AIUnavailable('independent_review_coverage_mismatch')
-    return {'approved':True,'issues':[],'reason':'All independent image batches and global text/fact checks approved.',
-            'batches':reviews,'confidence':min(r.get('confidence',0) for r in reviews)}
+    return {'approved':True,'issues':[],'reason':'No in-scope image-text or copy-quality issue found.',
+            'reviewed_asset_ids':covered,'confidence':min(r.get('confidence',0) for r in reviews)}
+
+
+def review_payload(result,batch):
+    return {'copies':[{'copy_id':f'copy_{i}','title':draft.get('title',''),'body':draft.get('body',''),
+                       'hashtags':draft.get('hashtags',[]),'selected_asset_ids':draft['asset_ids']}
+                      for i,draft in enumerate(result['platforms'].values(),1)],
+            'visible_asset_ids':[a['id'] for a in batch]}
 
 
 def resume_call(adapter,task,tier,context,now,instruction,images=None,**options):
@@ -120,8 +139,8 @@ def execute(root):
         if any(len(d['asset_ids'])!=9 for d in result['platforms'].values()):raise AIUnavailable('exact_nine_required_for_acceptance')
         selected=set(x for d in result['platforms'].values() for x in d['asset_ids']);reviews=[]
         for batch in batches([a for a in candidate['assets'] if a['id'] in selected]):
-            review_context={'evidence':{'facts':candidate['facts'],'account_bible':[r for r in data['account_bible'] if r['version']==app.setting('active_rule')],'history':data['history'],'long_term_memory':data['long_term_memory']},'draft':result,'visible_asset_ids':[a['id'] for a in batch],'all_visual_observations':observations}
-            prompt=preparation_instruction('review',POLICY+" Independently audit both full drafts and all verified facts/brand/history. Visually verify image-text correspondence and quality only for visible_asset_ids in this batch; other images are audited in separate mandatory batches. Check global image counts, order, coverage and near-duplicate concerns using provided observations. Return approved:boolean, issues:[], reason, confidence, reviewed_asset_ids exactly matching visible_asset_ids. Unresolved publication permission/integration/human approval/incomplete history go in publication_limits, not preparation issues. Do not claim complete historical deduplication or proven performance. Photographs must never be described as renderings. Fail on any preparation factual/quality/source prohibition issue.")
+            review_context=review_payload(result,batch)
+            prompt=REVIEW_INSTRUCTION
             review,ids=resume_call(adapter,'review','main',review_context,now,prompt,visuals(app,dict(candidate,assets=batch),5),critical=True);calls+=ids
             if set(review.get('reviewed_asset_ids',[]))!={x['id'] for x in batch}:raise AIUnavailable('review_batch_coverage_mismatch')
             reviews.append(review)

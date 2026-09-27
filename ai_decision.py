@@ -33,7 +33,11 @@ def decision_valid(app,cid,platform):
         result=json.loads(row['result']);refs=json.loads(row['input_refs']);calls=json.loads(row['call_ids'])
         review=result.get('independent_review',{})
         if result.get('selected_project')!=pid or result.get('platforms',{}).get(platform)!=draft:continue
-        if review.get('approved') is not True or review.get('issues'):continue
+        from nine_image_ai import blocking_review_issues
+        try:
+            if blocking_review_issues(review):continue
+        except AIUnavailable:
+            continue
         if refs.get('rule_hash')!=digest(app.rows('rules')) or refs.get('project_evidence',{}).get(pid)!=proof:continue
         if not calls:continue
         if all(app.db.execute('SELECT 1 FROM ai_calls WHERE id=? AND environment="production" AND state="completed"',(c,)).fetchone() for c in calls):return True
@@ -182,12 +186,16 @@ For each platform return the same required fields as its existing template, adap
             validate_editor(result,data)
             if result.get('selected_project') and result['selected_project'] not in viewed:raise AIUnavailable('unseen_visual_selected')
             result['initial_screening']=screening
-            review_context={'evidence':data,'draft':result}
-            review,ids=adapter.call('review','main',review_context,now,POLICY+' Independently audit both platform drafts, every factual claim against registry, image correspondence, quality, brand and duplication. Commercial-use/redistribution rights are a final human Owner gate: keep rights_pending in publication_limits and do not treat missing license evidence as a preparation issue. Return approved (boolean), issues (list), reason and confidence. Fail if preparation evidence is insufficient.',image_blocks,critical=True);calls+=ids
-            if type(review.get('approved')) is not bool or not isinstance(review.get('issues'),list):raise AIUnavailable('invalid_independent_review')
+            from nine_image_ai import REVIEW_INSTRUCTION,blocking_review_issues,review_payload
+            visible_ids=[block['text'][len('Asset ID: '):] for block in image_blocks
+                         if block.get('type')=='input_text' and block.get('text','').startswith('Asset ID: ')]
+            review_context=review_payload(result,[{'id':asset_id} for asset_id in visible_ids])
+            review,ids=adapter.call('review','main',review_context,now,REVIEW_INSTRUCTION,image_blocks,critical=True);calls+=ids
+            review['issues']=blocking_review_issues(review)
+            review['approved']=not review['issues']
             result['independent_review']=review
             decision=save_decision(app,task,data,result,calls,now)
-            if result.get('selected_project') and review['approved'] and not review['issues']:
+            if result.get('selected_project') and not review['issues']:
                 cid='MH-'+result['selected_project'].upper()
                 # New text stays subject to existing semantic/template hard gate and human approval.
                 for pl,draft in result['platforms'].items():

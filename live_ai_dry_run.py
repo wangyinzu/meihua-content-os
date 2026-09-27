@@ -12,7 +12,10 @@ from persistence import GitHubBranchStore,export_state
 
 
 def preparation_instruction(task,instruction):
-    if task not in ('editor','review'):return instruction
+    if task=='review':
+        from nine_image_ai import REVIEW_INSTRUCTION
+        return REVIEW_INSTRUCTION
+    if task!='editor':return instruction
     return instruction+''' This execution is private pre-publication draft preparation only.
 The program's PreparationRuntime has already separated preparation gates from publication prerequisites.
 Missing standalone publication permission and needs_approval are NOT prohibitions on preparing a private draft;
@@ -21,7 +24,7 @@ All factual, privacy, duplication, explicit source prohibitions, paid-use restri
 Use only the supplied verified facts and visible eligible assets. Existing template prose is a reference, not a fact:
 make all image-count statements match the actual selected asset IDs. Keep attribution and source_url unchanged.
 If selected_project is null, platforms must be an empty object, not per-platform null placeholders.
-Review draft quality and evidence independently; do not require publication approval before preparing its own draft.'''
+Do not claim publication authorization.'''
 
 
 def authorized_budget_config(config, total_cap):
@@ -158,10 +161,6 @@ def execute(root):
                     if task in ('editor','review'):
                         args=list(args)
                         args[3]=preparation_instruction(task,args[3])
-                    if review_edits and task=='review':
-                        args[3]+=''' Review the revised private draft, not permission to publish. Independently check every remaining material or functional claim. The exact earlier reviewer-requested edits were applied; do not assume they are sufficient.
-For this needs_approval preparation stage, issues contains preparation-blocking errors: unsupported facts, explicit duplicates against available history, banned sources, privacy, brand or image-text errors.
-Report missing full-account historical image fingerprints, publication rights, human approval and platform integration separately as publication_limits; these remain unresolved publication prerequisites, never satisfied or waived. Missing analytics means insufficient_data, never a proven strategy. Do not claim complete historical deduplication. Set approved true only if no preparation-blocking errors remain; otherwise false.'''
                     value,ids=super().call(task,*args,**kwargs)
                     if review_edits and task=='editor':
                         revised=apply_verified_review_edits(value,appearance_only=budget_twenty)
@@ -183,7 +182,11 @@ Report missing full-account historical image fingerprints, publication rights, h
         if daily['state']!='completed':return report
         decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(daily['decision_id'],)).fetchone()
         result=json.loads(decision[0]);report['decision']=result
-        if not result.get('selected_project') or not result.get('independent_review',{}).get('approved') or result.get('independent_review',{}).get('issues'):
+        if not result.get('selected_project'):
+            report.update(status='blocked',reason='no_project_selected')
+            return report
+        from nine_image_ai import blocking_review_issues
+        if blocking_review_issues(result.get('independent_review',{})):
             report.update(status='blocked',reason='independent_review_not_passed')
             return report
         report['strategy_analysis']={'state':'insufficient_data','reason':'no_real_published_performance'} if budget_resume else run(app,now,task='weekly')

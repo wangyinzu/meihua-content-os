@@ -24,7 +24,8 @@ def execute(root):
         assert app.db.execute('SELECT COUNT(*) FROM publish_jobs').fetchone()[0]==0
         decision=json.loads(app.db.execute('SELECT result FROM ai_decisions WHERE id=?',
             ('6f16b25728ebbaa8193aa4853282dfc6a773ef2acc6d8aac4a2e938d107f57be',)).fetchone()[0])
-        assert decision['independent_review']['approved'] and not decision['independent_review']['issues']
+        from nine_image_ai import blocking_review_issues
+        assert not blocking_review_issues(decision['independent_review'])
         reviews={}
         for platform in ('douyin','xiaohongshu'):
             reviews[platform]=json.loads(app.db.execute('SELECT data FROM reviews WHERE content_id=? AND platform=? ORDER BY id DESC LIMIT 1',('MH-VILLA-DR',platform)).fetchone()[0])
