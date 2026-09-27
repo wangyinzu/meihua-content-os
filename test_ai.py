@@ -33,6 +33,17 @@ class AITests(unittest.TestCase):
         self.assertTrue(value['ok']);r=usage(self.app,self.now)['day']['groups'][0]
         self.assertEqual(r['input_tokens'],20);self.assertEqual(r['model'],'test-fast');self.assertEqual(r['task'],'screen')
         self.assertIsNone(r['known_cost'])
+    def test_luna_model_and_explicit_responses_effort(self):
+        (self.root/'ai_config.json').write_text(json.dumps({'reasoning_effort':{'fast':'low','main':'low'}}))
+        seen=[]
+        def transport(model,*args):
+            seen.append((model,adapter.request_reasoning_effort))
+            return response({'ok':True})
+        with patch.dict(os.environ,{'MODEL_FAST':'gpt-6-luna','MODEL_MAIN':'gpt-6-luna','AI_REASONING_EFFORT_FAST':'medium','AI_REASONING_EFFORT_MAIN':'medium'}):
+            adapter=ResponsesAdapter(self.app,transport=transport,sleeper=lambda _:None)
+            adapter.call('screen','fast',{},self.now,'JSON')
+            adapter.call('editor','main',{},self.now,'JSON')
+        self.assertEqual(seen,[('gpt-6-luna','medium'),('gpt-6-luna','medium')])
     def test_price_calculation(self):
         (self.root/'ai_config.json').write_text(json.dumps({'prices_per_million':{'test-main':{'input':1,'output':2}}}))
         self.adapter().call('editor','main',{},self.now,'JSON')
@@ -89,6 +100,7 @@ class AITests(unittest.TestCase):
         run(self.app,self.now);self.app.environment='production'
         self.assertFalse(decision_valid(self.app,'MH-MOCK-01','douyin'))
     def test_real_transport_request_shape(self):
+        (self.root/'ai_config.json').write_text(json.dumps({'reasoning_effort':{'main':'medium'}}))
         class Reply:
             headers={"Content-Type":"application/json"}
             def __enter__(self):return self
@@ -98,6 +110,7 @@ class AITests(unittest.TestCase):
             def open(inner,req,timeout):
                 self.assertEqual(req.full_url,'https://example.invalid/v1/responses')
                 data=json.loads(req.data)
+                self.assertEqual(data['reasoning'],{'effort':'medium'})
                 self.assertFalse(data['store']);self.assertEqual(data['model'],'test-main')
                 self.assertEqual(data['input'][0]['content'][0]['text'],'Return one JSON object.\n{}')
                 self.assertEqual(data['input'][0]['content'][1]['type'],'input_image')

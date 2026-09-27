@@ -1,6 +1,9 @@
 """Audited, run-owned AI gate toggle for weekly GitHub Actions."""
 import argparse,base64,json,os,subprocess,uuid
 from datetime import datetime,timezone
+from pathlib import Path
+from content_os import dump
+from persistence import GitHubBranchStore,export_state
 REPO='wangyinzu/meihua-content-os';BRANCH='control-center-pages'
 def api(path,method='GET',body=None):
     args=['gh','api',f'repos/{REPO}/{path}']
@@ -8,7 +11,13 @@ def api(path,method='GET',body=None):
     p=subprocess.run(args,input=json.dumps(body) if body else None,text=True,capture_output=True,timeout=45)
     if p.returncode:raise RuntimeError('weekly_gate_update_failed')
     return json.loads(p.stdout)
-def update(action,run_id):
+def sync_durable_gate(root,enabled):
+    path=Path(root)/'live_ai'/'config.json'
+    config=json.loads(path.read_text(encoding='utf-8'))
+    config['ai_enabled']=enabled
+    path.write_text(dump(config),encoding='utf-8')
+    return GitHubBranchStore().save(export_state(root))
+def update(action,run_id,root='runtime'):
     item=api(f'contents/control-plane.json?ref={BRANCH}');state=json.loads(base64.b64decode(item['content']))
     if state.get('publishing_disabled') is not True or state.get('paused') or state.get('autonomous_operation') is not True:raise RuntimeError('weekly_gate_refused')
     gate=state.get('weekly_gate')
@@ -20,6 +29,8 @@ def update(action,run_id):
     at=datetime.now(timezone.utc).isoformat();state['changed_at']=at
     state.setdefault('receipts',[]).append({'id':str(uuid.uuid4()),'action':'weekly_ai_'+action,'actor':'github-actions:'+run_id,'at':at,'after':{'paused':False,'ai_enabled':state['ai_enabled']}})
     payload={'branch':BRANCH,'sha':item['sha'],'message':f'Weekly automation AI gate {action} ({run_id})','content':base64.b64encode(json.dumps(state,separators=(',',':')).encode()).decode()}
-    api('contents/control-plane.json','PUT',payload);return {'changed':True,'ai_enabled':state['ai_enabled']}
+    api('contents/control-plane.json','PUT',payload)
+    durable_sha=sync_durable_gate(root,state['ai_enabled'])
+    return {'changed':True,'ai_enabled':state['ai_enabled'],'durable_sha':durable_sha}
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['on','off']);p.add_argument('--run-id',required=True);a=p.parse_args();print(json.dumps(update(a.action,a.run_id)))
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['on','off']);p.add_argument('--run-id',required=True);p.add_argument('--root',default='runtime');a=p.parse_args();print(json.dumps(update(a.action,a.run_id,a.root)))

@@ -11,5 +11,10 @@
   "max_images": 12,
   "timeout_seconds": 45,
   "maximum_attempts": 2,
+  "reasoning_effort": {
+    "fast": "medium",
+    "main": "medium",
+    "reasoning": "medium"
+  },
   "prices_per_million": {}
 }

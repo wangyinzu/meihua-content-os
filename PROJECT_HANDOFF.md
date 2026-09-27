@@ -66,7 +66,7 @@ Control Center 的“添加项目链接”写入私有 `control-plane.json`，Fu
 
 Provider 类型为 `openai_compatible`，Responses endpoint 的 Base URL 和模型由工作流环境配置。普通 JSON 与正式 SSE 均由 `responses_decoder.py` 解析；SSE 优先 `response.completed.output`，为空时从 `response.output_item.done` 重建。正文再进入现有 JSON 校验。
 
-模型职责：FAST/MAIN 使用 `gpt-5.6-sol`；REASONING 使用 `gpt-6-astra`，只允许复杂审核、周/月复盘、高风险决策，升级理由写入决策记录。Provider、Base URL、模型不可由接管 Agent自行更改。
+模型职责：FAST/MAIN/REASONING 均使用 `gpt-6-luna`，Responses API 显式使用 `reasoning.effort=medium`；仅复杂异常诊断或关键终审可临时升至 `high`。Provider、Base URL、模型不可由接管 Agent自行更改。
 
 `ai_call_admission` 以环境、task type、content ID、input version/cache key 去重；成功结果默认复用，只有输入变化或明确 force regenerate 才允许重算。调用日志保留 provider/model/task/tokens/reasoning/latency/attempt/cost source/error，实际费用不可用时必须显示 unavailable。
 

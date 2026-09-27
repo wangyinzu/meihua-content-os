@@ -42,11 +42,16 @@ def settings(app):
               'per_hour_call_limit':10,'per_day_call_limit':30,
               'per_slot_call_limit':15,'weekly_call_limit':210,'emergency_usd_cap':100,
               'per_call_token_caps':{},
+              'reasoning_effort':{'fast':'medium','main':'medium','reasoning':'medium'},
               'max_output_tokens': 4000, 'max_input_bytes': 100000,
               'image_token_reserve': 10000, 'timeout_seconds': 45,
               'maximum_attempts': 2, 'prices_per_million': {}, 'max_images': 12}
     path = app.root / 'ai_config.json'
     if path.exists(): config.update(json.loads(path.read_text(encoding='utf-8')))
+    effort=config.setdefault('reasoning_effort',{})
+    for tier in ('fast','main','reasoning'):
+        override=os.environ.get('AI_REASONING_EFFORT_'+tier.upper())
+        if override:effort[tier]=override
     if not 1 <= config['maximum_attempts'] <= 3 or not 1 <= config['timeout_seconds'] <= 60:
         raise AIUnavailable('invalid_ai_limits')
     if not 0 < config['safety_reserve'] < .5 or not 0 < config['warning_ratio'] < 1:

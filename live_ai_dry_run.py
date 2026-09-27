@@ -102,7 +102,7 @@ def initialize(root):
         app.config.update(ai_enabled=True,publishing_disabled=True,autonomy='human_approval')
         app.config_path.write_text(dump(app.config),encoding='utf-8')
         config={'daily_tokens':600000,'weekly_tokens':600000,'max_output_tokens':12000,
-                'maximum_attempts':1,'primary_only':True,'reasoning_effort':{'fast':'low','main':'medium','reasoning':'medium'},
+                'maximum_attempts':1,'primary_only':True,'reasoning_effort':{'fast':'medium','main':'medium','reasoning':'medium'},
                 'timeout_seconds':60,'max_images':6,'daily_cost':5,'weekly_cost':5,
                 'verified_image_token_upper_bound':12000,
                 'unknown_price_policy':'user_authorized_token_frequency_supplier_cap',

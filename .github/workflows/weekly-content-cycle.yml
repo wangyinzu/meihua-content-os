@@ -27,9 +27,12 @@ jobs:
       AI_PROVIDER: openai_compatible
       AI_BASE_URL: https://zz.liulianggu.com.cn/v1
       AI_API_KEY: ${{ secrets.AI_API_KEY }}
-      MODEL_FAST: gpt-5.6-sol
-      MODEL_MAIN: gpt-5.6-sol
-      MODEL_REASONING: gpt-6-astra
+      MODEL_FAST: gpt-6-luna
+      MODEL_MAIN: gpt-6-luna
+      MODEL_REASONING: gpt-6-luna
+      AI_REASONING_EFFORT_FAST: medium
+      AI_REASONING_EFFORT_MAIN: medium
+      AI_REASONING_EFFORT_REASONING: medium
       AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[{"weekdays":[1,2,3,4,5,6,7],"start":"08:45","end":"12:15"}],"weekly":[],"monthly":[]}'
       MAX_AI_CALLS_PER_HOUR: '84'
       MAX_AI_CALLS_PER_DAY: '84'
@@ -150,6 +153,19 @@ jobs:
       - name: Verify cloud AI admission
         if: steps.checkpoint.outputs.active == 'true'
         run: python -c "from cloud_control_gate import admit;admit(ai=True,autonomous=True)"
+      - name: Set explicit Responses reasoning effort
+        if: steps.checkpoint.outputs.active == 'true'
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from content_os import dump
+          path=Path('runtime/live_ai/ai_config.json')
+          config=json.loads(path.read_text(encoding='utf-8'))
+          config.setdefault('reasoning_effort',{}).update(fast='medium',main='medium',reasoning='medium')
+          path.write_text(dump(config),encoding='utf-8')
+          print('responses_reasoning_effort=medium')
+          PY
       - name: Continue only missing weekly stages
         if: steps.checkpoint.outputs.active == 'true'
         run: python weekly_automation.py run --root runtime

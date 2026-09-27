@@ -37,9 +37,12 @@ jobs:
           AI_BASE_URL: https://zz.liulianggu.com.cn/v1
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           CONTENT_OS_CONTROL_GATE: required
-          MODEL_FAST: gpt-5.6-sol
-          MODEL_MAIN: gpt-5.6-sol
-          MODEL_REASONING: gpt-6-astra
+          MODEL_FAST: gpt-6-luna
+          MODEL_MAIN: gpt-6-luna
+          MODEL_REASONING: gpt-6-luna
+          AI_REASONING_EFFORT_FAST: medium
+          AI_REASONING_EFFORT_MAIN: medium
+          AI_REASONING_EFFORT_REASONING: medium
           LIVE_AI_CAP_CONFIRMED: '5'
           AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[],"weekly":[],"monthly":[]}'
           MAX_AI_CALLS_PER_HOUR: '10'

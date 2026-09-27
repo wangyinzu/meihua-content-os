@@ -1,0 +1,37 @@
+name: Single provider smoke test
+on:
+  workflow_dispatch:
+    inputs:
+      enable_test_smoke_bypass:
+        description: Explicitly allow one isolated provider smoke request outside the production window
+        required: true
+        default: false
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  provider-smoke:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_test_smoke_bypass == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      AI_PROVIDER: openai_compatible
+      AI_BASE_URL: https://zz.liulianggu.com.cn/v1
+      MODEL_FAST: gpt-6-luna
+      MODEL_MAIN: gpt-6-luna
+      MODEL_REASONING: gpt-6-luna
+      AI_REASONING_EFFORT_FAST: medium
+      AI_REASONING_EFFORT_MAIN: medium
+      AI_REASONING_EFFORT_REASONING: medium
+      MEIHUA_TEST_SMOKE_BYPASS: 'true'
+      MEIHUA_TEST_SMOKE_MAX_CALLS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install sseclient-py==1.8.0
+      - name: Send exactly one isolated provider request
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+        run: python provider_smoke.py
