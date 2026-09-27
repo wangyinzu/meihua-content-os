@@ -39,7 +39,7 @@ jobs:
       AI_REASONING_EFFORT_FAST: medium
       AI_REASONING_EFFORT_MAIN: medium
       AI_REASONING_EFFORT_REASONING: medium
-      AI_REQUEST_TIMEOUT_SECONDS: '120'
+      AI_REQUEST_TIMEOUT_SECONDS: '180'
       AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[{"weekdays":[1,2,3,4,5,6,7],"start":"08:45","end":"12:15"}],"weekly":[],"monthly":[]}'
       MAX_AI_CALLS_PER_HOUR: '84'
       MAX_AI_CALLS_PER_DAY: '84'

@@ -115,14 +115,14 @@ class AITests(unittest.TestCase):
                 self.assertFalse(data['store']);self.assertEqual(data['model'],'test-main')
                 self.assertEqual(data['input'][0]['content'][0]['text'],'Return one JSON object.\n{}')
                 self.assertEqual(data['input'][0]['content'][1]['type'],'input_image')
-                self.assertEqual(timeout,120)
+                self.assertEqual(timeout,180)
                 return Reply()
-        with patch.dict(os.environ,{'AI_REQUEST_TIMEOUT_SECONDS':'120'}), patch('urllib.request.build_opener',return_value=Opener()), patch('ssl.create_default_context'):
+        with patch.dict(os.environ,{'AI_REQUEST_TIMEOUT_SECONDS':'180'}), patch('urllib.request.build_opener',return_value=Opener()), patch('ssl.create_default_context'):
             a=ResponsesAdapter(self.app)
-            self.assertEqual(a.config['timeout_seconds'],120)
+            self.assertEqual(a.config['timeout_seconds'],180)
             self.assertTrue(a.call('vision','main',{},self.now,'JSON',[{'type':'input_image','image_url':'data:image/png;base64,AA=='}])[0]['ok'])
     def test_request_timeout_hard_cap(self):
-        with patch.dict(os.environ,{'AI_REQUEST_TIMEOUT_SECONDS':'121'}):
+        with patch.dict(os.environ,{'AI_REQUEST_TIMEOUT_SECONDS':'181'}):
             with self.assertRaisesRegex(AIUnavailable,'invalid_ai_limits'):self.adapter()
     def test_no_http_or_credential_in_url(self):
         for base in ('http://example.invalid/v1','https://user:pass@example.invalid/v1','https://example.invalid/v1?token=x'):
