@@ -1,5 +1,6 @@
 """Read existing private state and reuse Control Center projection, without running business tasks."""
 import json,subprocess,tempfile,base64,os
+from datetime import datetime,timezone
 from pathlib import Path
 from control_center import projection
 REPO='wangyinzu/meihua-content-os'
@@ -85,6 +86,7 @@ def build():
  state['publish_jobs']=[{k:r.get(k) for k in ('id','content_id','platform','state','due_at')} for r in tables.get('publish_jobs',[])]
  state['review_records']=[{'content_id':r['content_id'],'platform':r['platform'],'version':r['version'],'created_at':r['created_at'],'status':json.loads(r['data']).get('status')} for r in tables.get('reviews',[])]
  # Existing private data remains in its original database/branch; this is a derived view.
+ state['origin']['as_of']=datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
  return state
 if __name__=='__main__':
  out=Path('cockpit-view.json');out.write_text(json.dumps(build(),ensure_ascii=False),encoding='utf-8')
