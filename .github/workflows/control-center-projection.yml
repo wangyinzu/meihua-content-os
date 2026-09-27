@@ -2,7 +2,7 @@ name: Control Center read projection
 on:
   workflow_dispatch:
   workflow_run:
-    workflows: ['Finalize real AI acceptance without new calls', 'Meihua Content OS zero-cost test', 'Content OS JSON input fix dry run', 'Content OS live AI manual dry run', 'Nine effective images acceptance', 'Content OS raw response diagnostic', 'Content OS single response diagnostic', 'Content OS SSE compatibility dry run', 'Upstream retry regression and budget preflight', 'Persist qualified public assets', 'Import public architecture project URL', 'Weekly 14-candidate content cycle', 'Weekly plan primary backup control']
+    workflows: ['Finalize real AI acceptance without new calls', 'Meihua Content OS zero-cost test', 'Content OS JSON input fix dry run', 'Content OS live AI manual dry run', 'Nine effective images acceptance', 'Content OS raw response diagnostic', 'Content OS single response diagnostic', 'Content OS SSE compatibility dry run', 'Upstream retry regression and budget preflight', 'Persist qualified public assets', 'Import public architecture project URL', 'Weekly 14-candidate content cycle', 'Weekly plan primary backup control', 'Manual Weekly slot recovery']
     types: [completed]
 permissions:
   contents: write

@@ -62,6 +62,37 @@ def merge_inventory(projects,inventory):
    else:current.setdefault('assets',[]).append(stored)
  return projects
 
+def decoded(value):
+ return json.loads(value) if isinstance(value,str) else value
+
+def content_library(raw,projects):
+ tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
+ revisions={}
+ for row in sorted(tables.get('revisions',[]),key=lambda r:r['created_at']):
+  revisions[(row['content_id'],row['platform'])]=decoded(row['data'])
+ decisions={}
+ for row in tables.get('ai_decisions',[]):
+  if row.get('environment')!='production':continue
+  refs=decoded(row.get('input_refs') or {});result=decoded(row.get('result') or {})
+  review=result.get('independent_review')
+  if not isinstance(review,dict):continue
+  for project_id in (refs.get('project_evidence') or {}):
+   if project_id not in decisions or decisions[project_id]['at']<row['at']:
+    decisions[project_id]={'at':row['at'],'review':review,'platforms':result.get('platforms') or {}}
+ names={p['id']:p['name'] for p in projects};library=[]
+ completed=('production_complete','rights_pending','needs_approval','ready_to_publish')
+ for slot in tables.get('weekly_slots',[]):
+  if slot['status'] not in completed:continue
+  drafts={}
+  for platform in ('douyin','xiaohongshu'):
+   data=revisions.get((slot['content_id'],platform))
+   if data:drafts[platform]={k:data[k] for k in ('title','body','hashtags','asset_ids','cover_asset') if k in data}
+  decision=decisions.get(slot['project_id']);review=decision and decision['review'];review_platforms=decision and decision['platforms'] or {}
+  matches=bool(drafts) and all(all(drafts[pl].get(k)==review_platforms.get(pl,{}).get(k) for k in ('title','body','asset_ids')) for pl in drafts)
+  review_status='passed' if review and review.get('approved') is True and matches else 'unmatched' if review and review.get('approved') is True else 'failed' if review and review.get('approved') is False else 'missing'
+  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'drafts':drafts,'independent_review':{'status':review_status,'reviewed_at':decision['at'] if decision else None}})
+ return sorted(library,key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
+
 def build():
  raw=gh('contents/business-state.json?ref=content-os-data','-H','Accept: application/vnd.github.raw+json')
  with tempfile.TemporaryDirectory() as td:
@@ -85,6 +116,7 @@ def build():
  tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
  state['publish_jobs']=[{k:r.get(k) for k in ('id','content_id','platform','state','due_at')} for r in tables.get('publish_jobs',[])]
  state['review_records']=[{'content_id':r['content_id'],'platform':r['platform'],'version':r['version'],'created_at':r['created_at'],'status':json.loads(r['data']).get('status')} for r in tables.get('reviews',[])]
+ state['content_library']=content_library(raw,state['projects'])
  # Existing private data remains in its original database/branch; this is a derived view.
  state['origin']['as_of']=datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
  return state
