@@ -103,6 +103,30 @@ class WeeklyAutomationTests(unittest.TestCase):
         again=run(self.root,self.now,self.producer,persist=False);self.assertEqual(again['state'],'no_active_plan')
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
+    def test_recovery_runs_only_named_recoverable_slots_as_manual(self):
+        plan=create_plan(self.app,self.ids,self.now)
+        self.app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(plan,))
+        self.app.db.execute('UPDATE weekly_slots SET status="recoverable" WHERE plan_id=?',(plan,));self.app.db.commit()
+        expected=[r['project_id'] for r in self.app.db.execute('SELECT project_id FROM weekly_slots WHERE plan_id=? AND ordinal IN (1,6) ORDER BY ordinal',(plan,))]
+        self.app.close()
+        calls=[]
+        def producer(app,pid,now,auto_approve,automated):
+            calls.append((pid,auto_approve,automated))
+            return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
+        result=run(self.root,self.now,producer,persist=False,recovery=True,plan_id=plan,slot_numbers=[2,7])
+        self.assertEqual([x[0] for x in calls],expected)
+        self.assertTrue(all(not auto_approve and not automated for _,auto_approve,automated in calls))
+        self.assertEqual((result['completed'],result['failed']), (2,12))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        statuses=[r['status'] for r in self.app.db.execute('SELECT status FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan,))]
+        self.assertEqual(statuses[1],'needs_approval');self.assertEqual(statuses[6],'needs_approval')
+        self.assertEqual(sum(s=='recoverable' for s in statuses),12)
+    def test_recovery_rejects_slots_not_already_recoverable(self):
+        plan=create_plan(self.app,self.ids,self.now);self.app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(plan,));self.app.db.commit();self.app.close();calls=[]
+        with self.assertRaisesRegex(ValueError,'recovery_slots_not_recoverable'):
+            run(self.root,self.now,lambda *args,**kwargs:calls.append(args),persist=False,recovery=True,plan_id=plan,slot_numbers=[1])
+        self.assertEqual(calls,[])
     def test_rights_pending_is_a_completed_internal_weekly_slot(self):
         create_plan(self.app,self.ids,self.now);self.app.close()
         def producer(app,pid,now,auto_approve,automated):

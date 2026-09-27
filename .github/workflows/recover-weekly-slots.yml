@@ -1,0 +1,137 @@
+name: Manual Weekly slot recovery
+on:
+  workflow_dispatch:
+    inputs:
+      recovery_enabled:
+        description: Explicitly enable this one recovery run
+        required: true
+        default: false
+        type: boolean
+      plan_id:
+        description: Existing recoverable Weekly plan ID
+        required: true
+        type: string
+      slot_numbers:
+        description: Comma-separated slot numbers of existing recoverable slots (1-14)
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  recover-slots:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.recovery_enabled == true && github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLOUD_CHECKPOINT_MAX_MB: '128'
+      AI_PROVIDER: openai_compatible
+      AI_BASE_URL: https://zz.liulianggu.com.cn/v1
+      AI_API_KEY: ${{ secrets.AI_API_KEY }}
+      MODEL_FAST: gpt-6-luna
+      MODEL_MAIN: gpt-6-luna
+      MODEL_REASONING: gpt-6-luna
+      AI_REASONING_EFFORT_FAST: medium
+      AI_REASONING_EFFORT_MAIN: medium
+      AI_REASONING_EFFORT_REASONING: medium
+      AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[{"weekdays":[1,2,3,4,5,6,7],"start":"08:45","end":"12:15"}],"weekly":[],"monthly":[]}'
+      MAX_AI_CALLS_PER_HOUR: '84'
+      MAX_AI_CALLS_PER_DAY: '84'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify autonomous permission and closed control gate
+        run: |
+          git fetch origin control-center-pages --depth=1
+          python - <<'PY'
+          import json,subprocess
+          c=json.loads(subprocess.check_output(['git','show','origin/control-center-pages:control-plane.json']))
+          if c.get('autonomous_operation') is not True or c.get('paused') is not False:
+              raise SystemExit('recovery_autonomy_unavailable')
+          if c.get('publishing_disabled') is not True:
+              raise SystemExit('recovery_publish_guard_unavailable')
+          if c.get('ai_enabled') is not False or c.get('weekly_gate'):
+              raise SystemExit('recovery_requires_closed_ai_gate')
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python cloud_v1.py restore --root runtime
+      - name: Regression before recovery
+        run: python -m unittest test_weekly_automation test_ai_guardrails test_budget_resume test_image_policy test_six_project_production
+      - name: Migrate token budget and validate selected checkpoint slots
+        id: validate
+        env:
+          RECOVERY_PLAN_ID: ${{ inputs.plan_id }}
+          RECOVERY_SLOT_NUMBERS: ${{ inputs.slot_numbers }}
+        run: |
+          python - <<'PY'
+          import json,os,sqlite3
+          from pathlib import Path
+          from weekly_automation import authorize_budget
+          plan_id=os.environ['RECOVERY_PLAN_ID']
+          raw=os.environ['RECOVERY_SLOT_NUMBERS']
+          try: numbers=[int(x.strip()) for x in raw.split(',')]
+          except ValueError: raise SystemExit('invalid_recovery_slot_ordinals')
+          if not plan_id or not numbers or len(numbers)!=len(set(numbers)) or any(n<1 or n>14 for n in numbers):
+              raise SystemExit('invalid_recovery_request')
+          selected={n-1 for n in numbers}
+          root=Path('runtime'); limits=authorize_budget(root)
+          control=json.loads((root/'live_ai'/'config.json').read_text(encoding='utf-8'))
+          if control.get('publishing_disabled') is not True:
+              raise SystemExit('recovery_local_control_state_unsafe')
+          config=json.loads((root/'live_ai'/'ai_config.json').read_text(encoding='utf-8'))
+          if config.get('token_budget_version')!=2 or not limits:
+              raise SystemExit('recovery_token_budget_v2_required')
+          db=sqlite3.connect('runtime/live_ai/content.sqlite');db.row_factory=sqlite3.Row
+          plan=db.execute('SELECT id,state FROM weekly_plans WHERE id=?',(plan_id,)).fetchone()
+          slots=db.execute('SELECT ordinal,status FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan_id,)).fetchall();db.close()
+          if not plan or plan['state']!='recoverable' or len(slots)!=14:
+              raise SystemExit('recovery_checkpoint_not_found_or_not_recoverable')
+          by_ordinal={row['ordinal']:row['status'] for row in slots}
+          if not set(selected).issubset(by_ordinal) or any(by_ordinal[n]!='recoverable' for n in selected):
+              raise SystemExit('selected_slots_must_be_existing_recoverable_slots')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              out.write('numbers='+','.join(map(str,numbers))+'\n')
+          print(f'validated plan={plan_id} selected_recoverable_slots={len(selected)} token_budget_version=2')
+          PY
+      - name: Persist verified checkpoint and migration
+        run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
+      - name: Open run-owned Recovery AI gate
+        id: open_gate
+        env:
+          RECOVERY_RUN_ID: ${{ github.run_id }}
+        run: python cloud_weekly_gate.py on --run-id "$RECOVERY_RUN_ID"
+      - name: Verify cloud AI admission
+        run: python -c "from cloud_control_gate import admit;admit(ai=True,autonomous=True)"
+      - name: Set explicit Luna reasoning effort
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from content_os import dump
+          path=Path('runtime/live_ai/ai_config.json')
+          config=json.loads(path.read_text(encoding='utf-8'))
+          config.setdefault('reasoning_effort',{}).update(fast='medium',main='medium',reasoning='medium')
+          path.write_text(dump(config),encoding='utf-8')
+          PY
+      - name: Recover only selected existing slots
+        env:
+          RECOVERY_PLAN_ID: ${{ inputs.plan_id }}
+          RECOVERY_SLOT_NUMBERS: ${{ steps.validate.outputs.numbers }}
+        run: python weekly_automation.py run --root runtime --recovery --plan-id "$RECOVERY_PLAN_ID" --slot-numbers "$RECOVERY_SLOT_NUMBERS"
+      - name: Persist final checkpoint
+        if: always()
+        run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
+      - name: Close run-owned Recovery AI gate
+        if: always() && steps.open_gate.outcome == 'success'
+        env:
+          RECOVERY_RUN_ID: ${{ github.run_id }}
+        run: python cloud_weekly_gate.py off --run-id "$RECOVERY_RUN_ID"
+      - name: Refresh Control Center projection
+        if: always()
+        run: python cloud_cockpit_snapshot.py --root runtime --push

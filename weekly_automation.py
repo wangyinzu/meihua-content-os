@@ -148,7 +148,7 @@ def notify_projection():
     subprocess.run(['gh','workflow','run','control-center-projection.yml','--ref','main'],
                    capture_output=True,text=True,timeout=30,check=False)
 
-def run(root,now=None,producer=produce,persist=True):
+def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None):
     now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai')
     try:
         from model_adapter import schema as ai_schema
@@ -156,8 +156,18 @@ def run(root,now=None,producer=produce,persist=True):
         app.weekly_ai_calls_at_start=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,app.ai_run_id)).fetchone()[0]
         app.weekly_ai_tokens_at_start=app.db.execute('SELECT COALESCE(SUM(COALESCE(total_tokens,input_tokens+output_tokens,reserved_tokens)),0) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,app.ai_run_id)).fetchone()[0];plan=active(app)
         if not plan:return {'state':'no_active_plan'}
+        if recovery:
+            if plan['id']!=plan_id or plan['state']!='recoverable':raise ValueError('recovery_checkpoint_mismatch')
+            if not slot_numbers or len(slot_numbers)!=len(set(slot_numbers)) or any(type(n) is not int or n<1 or n>14 for n in slot_numbers):raise ValueError('invalid_recovery_slots')
+            slots=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall()
+            selected={n-1 for n in slot_numbers}
+            by_ordinal={s['ordinal']:s for s in slots}
+            if len(slots)!=14 or not selected.issubset(by_ordinal) or any(by_ordinal[n]['status']!='recoverable' for n in selected):
+                raise ValueError('recovery_slots_not_recoverable')
+        else:slots=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall()
         results=[]
-        for slot in app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall():
+        for slot in slots:
+            if recovery and slot['ordinal'] not in selected:continue
             if slot['status'] in TERMINAL:continue
             app.weekly_slot_context={'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id']}
             if os.environ.get('GITHUB_ACTIONS')=='true':
@@ -171,7 +181,7 @@ def run(root,now=None,producer=produce,persist=True):
                             app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'reason':str(exc),'publishing_disabled':True})
                         return {'plan_id':plan['id'],'state':'paused','completed':done,'failed':failed,'results':results,'reason':str(exc),'publishing_disabled':True}
                     raise
-            try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=True)
+            try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=not recovery)
             except Exception as exc:r={'project_id':slot['project_id'],'status':'recoverable','reason':type(exc).__name__}
             status=r.get('status','recoverable')
             if status not in TERMINAL:status='recoverable'
@@ -204,6 +214,7 @@ def execute(root,force=False):
     GitHubBranchStore().save(export_state(root));return result
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');a=p.parse_args()
-    result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root) if a.command=='run' else execute(a.root,a.force)
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');a=p.parse_args()
+    numbers=[int(x) for x in a.slot_numbers.split(',')] if a.slot_numbers else None
+    result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers) if a.command=='run' else execute(a.root,a.force)
     print(json.dumps(result,ensure_ascii=False))
