@@ -36,7 +36,8 @@ export function change(c,body,actor,now=Date.now()){
  let ownerPayload={};
  if(body.action==='manual_new_batch'){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(body.week_start||'')||new Date(body.week_start+'T00:00:00Z').getUTCDay()!==1)throw new Fault('invalid_manual_batch_week_start',400);
-  ownerPayload={week_start:body.week_start};
+  if(body.allow_reuse!==undefined&&typeof body.allow_reuse!=='boolean')throw new Fault('invalid_reuse_choice',400);
+  ownerPayload={week_start:body.week_start,allow_reuse:body.allow_reuse===true};
  }
  if(body.action==='recover_weekly'){
   const slots=body.slot_numbers;
