@@ -13,8 +13,8 @@ def _state(bad_copy=False):
     decision={'environment':'production','task':'daily','at':'2026-09-28T01:00:00Z',
               'input_refs':json.dumps({'project_evidence':{'project-one':'hash'}}),
               'result':json.dumps({'independent_review':review,'platforms':drafts})}
-    revisions=[{'content_id':'content-one','platform':pl,'version':1,'created_at':'2026-09-28T00:00:00Z','data':json.dumps(d)}
-               for pl,d in drafts.items()]
+    revisions=[{'content_id':cid,'platform':pl,'version':1,'created_at':'2026-09-28T00:00:00Z','data':json.dumps(d)}
+               for cid in ('content-one','content-two') for pl,d in drafts.items()]
     review_rows=[{'content_id':'content-one','platform':pl,'version':1,'created_at':'2026-09-28T00:01:00Z',
                   'data':json.dumps({'internal_production_status':'blocked','hard_blocks':[{'code':'facts'}]})}
                  for pl in drafts]
@@ -25,7 +25,7 @@ def _state(bad_copy=False):
                                       {'id':'week-2026-10-05-batch-a1b2c3d4e5f6','week_start':'2026-10-05','state':'production_complete'}]},
         {'name':'manual_weekly_batches','rows':[{'plan_id':'week-2026-10-05-batch-a1b2c3d4e5f6','request_id':'unit-request-12345678'}]},
         {'name':'weekly_slots','rows':[{'plan_id':'week-2026-09-28','content_id':'content-one','day':'2026-09-28',
-             'role':'primary','status':'production_complete','project_id':'project-one','reused':1},
+            'role':'primary','status':'production_complete','project_id':'project-one','reused':0},
             {'plan_id':'week-2026-10-05-batch-a1b2c3d4e5f6','content_id':'content-two','day':'2026-10-05',
              'role':'primary','status':'production_complete','project_id':'project-one'}]},
     ]}}}
@@ -38,7 +38,7 @@ def test_content_library_uses_independent_review_and_shared_visual_package():
     assert item['reviews']=={'douyin':{'status':'passed','version':1,'review_source':'independent_review'},
                              'xiaohongshu':{'status':'passed','version':1,'review_source':'independent_review'}}
     assert item['visual_package']=={'asset_ids':ids,'image_order':ids,'cover_asset':ids[0],'platform_overrides':{}}
-    assert item['reused'] is True
+    assert item['reused'] is False
     assert all('asset_ids' not in draft and 'cover_asset' not in draft for draft in item['drafts'].values())
 
 
@@ -68,15 +68,21 @@ def test_persisted_shared_package_and_explicit_override_are_authoritative():
     tables=raw['state']['live_ai']['tables']
     package={'asset_ids':ids,'image_order':ids,'cover_asset':ids[0],
              'platform_overrides':{'xiaohongshu':{'asset_ids':ids,'image_order':list(reversed(ids)),'cover_asset':ids[0]}}}
-    tables.append({'name':'content_visual_packages','rows':[{'content_id':'content-one','data':json.dumps(package)}]})
+    tables.append({'name':'content_visual_packages','rows':[{'content_id':'content-two','data':json.dumps(package)}]})
     item=content_library(raw,projects)[0]
     assert item['visual_package']==package
 
 
-def test_content_inventory_labels_manual_and_auto_batches_without_replacing_history():
+def test_content_inventory_keeps_latest_batch_for_duplicate_project():
     raw,projects,_=_state()
     items=content_library(raw,projects)
-    assert len(items)==2
-    assert (items[0]['batch_label'],items[0]['batch_start'],items[0]['batch_end'])==('Auto Weekly','2026-09-28','2026-10-04')
-    manual=next(item for item in items if item['plan_id'].endswith('a1b2c3d4e5f6'))
+    assert len(items)==1
+    manual=items[0]
     assert (manual['batch_label'],manual['batch_start'],manual['batch_end'])==('Manual','2026-10-05','2026-10-11')
+
+
+def test_content_inventory_keeps_owner_approved_reuse():
+    raw,projects,_=_state()
+    slots=next(t['rows'] for t in raw['state']['live_ai']['tables'] if t['name']=='weekly_slots')
+    slots[0]['reused']=1
+    assert len(content_library(raw,projects))==2

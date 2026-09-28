@@ -130,7 +130,17 @@ def content_library(raw,projects):
      overrides[pl].setdefault('image_order',overrides[pl]['asset_ids'])
    visual_package={**base,'platform_overrides':overrides}
   library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'reused':bool(slot.get('reused',0)),'batch_label':'Manual' if slot['plan_id'] in manual else 'Auto Weekly','batch_start':start,'batch_end':end,'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
- return sorted(library,key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
+ latest={};reused=[]
+ for item in library:
+  if item['reused']:
+   reused.append(item);continue
+  plan=plans.get(item['plan_id'],{})
+  generated=plan.get('started_at') or plan.get('created_at') or plan.get('week_start') or ''
+  key=(generated,item['day'],item['plan_id'])
+  previous=latest.get(item['project_id'])
+  if previous is None or key>(previous[0],previous[1]['day'],previous[1]['plan_id']):
+   latest[item['project_id']]=(generated,item)
+ return sorted([*reused,*(item for _,item in latest.values())],key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
 
 def build():
  raw=gh('contents/business-state.json?ref=content-os-data','-H','Accept: application/vnd.github.raw+json')
