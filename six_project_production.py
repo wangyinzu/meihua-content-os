@@ -239,6 +239,7 @@ def recover_content(app,pid,now):
         'recent_copy_openings':[copy_opening(json.loads(r['data'])['body']) for r in app.db.execute('SELECT data FROM revisions ORDER BY created_at DESC LIMIT 80') if isinstance(json.loads(r['data']).get('body'),str)],
         'queue':[dict(r) for r in app.db.execute('SELECT * FROM queue ORDER BY day DESC LIMIT 28')],
         'snapshots':[],'strategy_weights':app.setting('strategy_weights') or {},
+        'target_platforms':sorted(targets),
         'platforms':{pl:{'handle':app.account(pl).get('handle'),'integration':app.adapter(pl).capabilities()['status']} for pl in ('douyin','xiaohongshu')},
         'data_note':'Existing verified project evidence and visual analysis are reused; image discovery and selection are not rerun.'}
     for row in app.db.execute('SELECT s.job_id,s.window,s.collected_at,s.quality,s.data FROM snapshots s JOIN publish_jobs j ON j.id=s.job_id WHERE j.environment=? ORDER BY collected_at DESC LIMIT 300',(app.environment,)):
