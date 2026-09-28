@@ -18,7 +18,11 @@ def read_control(fetch=None):
 def admit(ai=False,autonomous=False,fetch=None):
     if os.environ.get('GITHUB_ACTIONS')!='true':return
     c=read_control(fetch)
-    if autonomous and not c.get('autonomous_operation',False):raise RuntimeError('cloud_autonomy_disabled')
+    owner_request=c.get('pending_owner_operation') or {}
+    owner_authorized=(owner_request.get('kind') in ('manual_weekly','recover_weekly')
+                      and owner_request.get('request_id')==os.environ.get('MEIHUA_OWNER_REQUEST_ID')
+                      and bool(owner_request.get('actor')))
+    if autonomous and not c.get('autonomous_operation',False) and not owner_authorized:raise RuntimeError('cloud_autonomy_disabled')
     if c['paused']:raise RuntimeError('cloud_control_paused')
     if ai and not c['ai_enabled']:raise RuntimeError('cloud_ai_disabled')
     return c

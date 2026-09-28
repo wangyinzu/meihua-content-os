@@ -84,6 +84,27 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(context(app)['history'],[])
             self.assertEqual(context(app)['strategy_memory'],[])
         finally:app.close()
+
+    def test_owner_manual_receipt_uses_publish_jobs_and_enters_memory_without_external_id(self):
+        from unittest.mock import patch
+        from manual_feedback import receipt
+        project=self.app.rows('projects')[0]
+        cid=self.app.generate(project['id'])
+        from weekly_automation import schema as weekly_schema
+        weekly_schema(self.app)
+        with self.app.db:
+            self.app.db.execute("INSERT INTO weekly_plans(id,week_start,timezone,state,expected,started_at,updated_at) VALUES('week-2026-09-28','2026-09-28','Asia/Shanghai','production_complete',14,'2026-09-27T00:00:00Z','2026-09-27T00:00:00Z')")
+            self.app.db.execute("INSERT INTO weekly_slots(plan_id,day,role,content_id,project_id,status,ordinal) VALUES('week-2026-09-28','2026-09-28','primary',?,?,'production_complete',0)",(cid,project['id']))
+        self.app.environment='production';self.app.config['publishing_disabled']=True
+        review={'internal_production_status':'complete','hard_blocks':[],'binding':'binding-test'}
+        now=datetime.now(timezone.utc).replace(microsecond=0)
+        request={'content_id':cid,'platform':'douyin','url':'https://www.douyin.com/video/test','published_at':(now-timedelta(hours=1)).isoformat(),'external_id':None,'actor':'owner-test'}
+        with patch.object(self.app,'review',return_value=review):job_id=receipt(self.app,request)
+        job=self.app.db.execute('SELECT * FROM publish_jobs WHERE id=?',(job_id,)).fetchone()
+        self.assertEqual(job['state'],'published');self.assertIsNone(job['external_id'])
+        history=json.loads(self.app.db.execute('SELECT data FROM history WHERE id=?',('runtime-'+str(job_id),)).fetchone()[0])
+        self.assertEqual(history['receipt_origin'],'owner_manual')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM content_memory').fetchone()[0],1)
     def test_mock_analytics_cannot_create_real_hypothesis(self):
         self.app.environment='production'
         (self.app.root/'analytics_report.json').write_text(json.dumps({'environment':'mock','comparisons':[{'qualified':True}]}))

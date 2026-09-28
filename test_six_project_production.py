@@ -65,6 +65,22 @@ class SixProjectProductionTests(unittest.TestCase):
         with self.assertRaisesRegex(AIUnavailable,'missing_draft_field'):validate_editor(nested,data)
         with self.assertRaisesRegex(AIUnavailable,'invalid_decision'):validate_editor({**draft,'reason':{'p':'bad'}},data)
 
+    def test_editor_rejects_internal_sources_and_generic_or_repeated_openings(self):
+        from model_adapter import AIUnavailable
+        assets=[{'id':f'a{i}'} for i in range(9)]
+        data={'eligible_projects':[{'id':'p','assets':assets,'facts':[{'id':'f'}],
+                                    'templates':{pl:{'rule_version':'v1','attribution':'source','source_url':'https://example.com'} for pl in ('douyin','xiaohongshu')}}]}
+        draft={'selected_project':'p','reason':'reviewed','risks':[],'confidence':0.8,'platforms':{}}
+        for pl in ('douyin','xiaohongshu'):
+            draft['platforms'][pl]={'title':'title','body':'A considered opening. Then more copy.','attribution':'source','source_url':'https://example.com',
+                                    'asset_ids':[a['id'] for a in assets],'cover_asset':'a0','fact_ids':['f'],'platform':pl,'rule_version':'v1'}
+        for phrase,code in [('公开来源页面标题：Example','internal_source_language_in_final_copy'),('这组图片呈现了明亮的空间。','generic_copy_opening')]:
+            bad={**draft,'platforms':{pl:{**value,'body':phrase} for pl,value in draft['platforms'].items()}}
+            with self.assertRaisesRegex(AIUnavailable,code):validate_editor(bad,data)
+        repeated={**draft,'platforms':{pl:{**value,'body':'A considered opening! Then more copy.'} for pl,value in draft['platforms'].items()}}
+        data['recent_copy_openings']=['aconsideredopening']
+        with self.assertRaisesRegex(AIUnavailable,'repeated_copy_opening'):validate_editor(repeated,data)
+
     def test_missing_initial_revisions_are_created_from_composed_templates(self):
         class App:
             def __init__(self):self.revisions={}
@@ -77,6 +93,18 @@ class SixProjectProductionTests(unittest.TestCase):
         app=App()
         self.assertEqual(initialize_production_content(app,'p'),'MH-P')
         self.assertEqual(app.revisions,{'douyin':{'title':'d'},'xiaohongshu':{'title':'x'}})
+
+    def test_weekly_slots_get_immutable_content_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app=init_mock(Path(directory)/'live_ai',base=Path.cwd(),count=1)
+            try:
+                app.weekly_slot_context={'plan_id':'week-2026-09-28','day':'2026-09-28','role':'primary'}
+                first=initialize_production_content(app,'mock-01')
+                app.weekly_slot_context={'plan_id':'week-2026-10-05','day':'2026-10-05','role':'primary'}
+                second=initialize_production_content(app,'mock-01')
+                self.assertNotEqual(first,second)
+                self.assertEqual(app.db.execute('SELECT COUNT(*) FROM contents WHERE project_id=?',('mock-01',)).fetchone()[0],2)
+            finally:app.close()
 
     def test_transfer_initializes_both_platform_revisions_without_ai(self):
         with tempfile.TemporaryDirectory() as directory:

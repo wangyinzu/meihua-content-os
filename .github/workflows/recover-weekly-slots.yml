@@ -15,6 +15,12 @@ on:
         description: Comma-separated slot numbers of existing recoverable slots (1-14)
         required: true
         type: string
+      request_id:
+        description: Authenticated Control Center owner request
+        required: false
+        type: string
+  repository_dispatch:
+    types: [content_os_manual_recovery]
 permissions:
   contents: write
   actions: write
@@ -23,12 +29,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   recover-slots:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.recovery_enabled == true && github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.recovery_enabled == true || github.event_name == 'repository_dispatch' && github.event.action == 'content_os_manual_recovery') && github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
       GH_TOKEN: ${{ github.token }}
-      MEIHUA_MANUAL_RUN_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.recovery_enabled }}
+      MEIHUA_MANUAL_RUN_ENABLED: 'true'
       CLOUD_CHECKPOINT_MAX_MB: '128'
       AI_PROVIDER: openai_compatible
       AI_BASE_URL: https://zz.liulianggu.com.cn/v1
@@ -45,18 +51,39 @@ jobs:
       MAX_AI_CALLS_PER_DAY: '84'
     steps:
       - uses: actions/checkout@v4
-      - name: Verify autonomous permission and closed control gate
+      - name: Verify autonomous or authenticated owner permission and closed control gate
+        id: authorize
+        env:
+          RECOVERY_REQUEST_ID: ${{ inputs.request_id }}
+          RECOVERY_PLAN_ID: ${{ inputs.plan_id }}
+          RECOVERY_SLOT_NUMBERS: ${{ inputs.slot_numbers }}
+          GITHUB_EVENT_JSON: ${{ toJSON(github.event) }}
         run: |
           git fetch origin control-center-pages --depth=1
           python - <<'PY'
-          import json,subprocess
+          import json,os,subprocess
           c=json.loads(subprocess.check_output(['git','show','origin/control-center-pages:control-plane.json']))
-          if c.get('autonomous_operation') is not True or c.get('paused') is not False:
-              raise SystemExit('recovery_autonomy_unavailable')
-          if c.get('publishing_disabled') is not True:
-              raise SystemExit('recovery_publish_guard_unavailable')
+          pending=c.get('pending_owner_operation') or {}
+          event=json.loads(os.environ.get('GITHUB_EVENT_JSON','{}'))
+          requested_id=event.get('client_payload',{}).get('request_id') or os.environ.get('RECOVERY_REQUEST_ID')
+          if os.environ.get('GITHUB_EVENT_NAME')=='repository_dispatch':
+              numbers=pending.get('slot_numbers') or [];plan_id=pending.get('plan_id')
+          else:
+              try:numbers=[int(x) for x in os.environ.get('RECOVERY_SLOT_NUMBERS','').split(',')]
+              except ValueError:raise SystemExit('invalid_recovery_slot_numbers')
+              plan_id=os.environ.get('RECOVERY_PLAN_ID')
+          owner=(pending.get('kind')=='recover_weekly' and pending.get('request_id')==requested_id
+                 and pending.get('actor') and pending.get('plan_id')==plan_id and pending.get('slot_numbers')==numbers)
+          if c.get('paused') is not False or c.get('publishing_disabled') is not True:
+              raise SystemExit('recovery_control_state_unsafe')
+          if c.get('autonomous_operation') is not True and not owner:
+              raise SystemExit('recovery_owner_authorization_missing')
           if c.get('ai_enabled') is not False or c.get('weekly_gate'):
               raise SystemExit('recovery_requires_closed_ai_gate')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              out.write('plan_id='+str(plan_id or '')+'\n')
+              out.write('slot_numbers='+','.join(map(str,numbers))+'\n')
+              out.write('request_id='+(requested_id if owner else '')+'\n')
           PY
       - uses: actions/setup-python@v5
         with:
@@ -68,8 +95,8 @@ jobs:
       - name: Migrate token budget and validate selected checkpoint slots
         id: validate
         env:
-          RECOVERY_PLAN_ID: ${{ inputs.plan_id }}
-          RECOVERY_SLOT_NUMBERS: ${{ inputs.slot_numbers }}
+          RECOVERY_PLAN_ID: ${{ steps.authorize.outputs.plan_id }}
+          RECOVERY_SLOT_NUMBERS: ${{ steps.authorize.outputs.slot_numbers }}
         run: |
           python - <<'PY'
           import json,os,sqlite3
@@ -107,8 +134,11 @@ jobs:
         id: open_gate
         env:
           RECOVERY_RUN_ID: ${{ github.run_id }}
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
         run: python cloud_weekly_gate.py on --run-id "$RECOVERY_RUN_ID"
       - name: Verify cloud AI admission
+        env:
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
         run: python -c "from cloud_control_gate import admit;admit(ai=True,autonomous=True)"
       - name: Set explicit Luna reasoning effort
         run: |
@@ -123,8 +153,9 @@ jobs:
           PY
       - name: Recover only selected existing slots
         env:
-          RECOVERY_PLAN_ID: ${{ inputs.plan_id }}
+          RECOVERY_PLAN_ID: ${{ steps.authorize.outputs.plan_id }}
           RECOVERY_SLOT_NUMBERS: ${{ steps.validate.outputs.numbers }}
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
         run: python weekly_automation.py run --root runtime --recovery --plan-id "$RECOVERY_PLAN_ID" --slot-numbers "$RECOVERY_SLOT_NUMBERS"
       - name: Persist final checkpoint
         if: always()

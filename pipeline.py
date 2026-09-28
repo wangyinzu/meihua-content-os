@@ -178,7 +178,7 @@ class Runtime(OS):
         from image_policy import assess
         return assess(self,chosen,pid)['accepted_ids'][:14]
 
-    def generate(self, project_id):
+    def generate(self, project_id, content_id=None):
         row = next(r for r in self.rows('projects') if r['id'] == project_id)
         p = row['data']
         if not p.get('template') and p.get('observations'):
@@ -200,7 +200,7 @@ class Runtime(OS):
             with self.db:
                 self.db.execute('UPDATE projects SET data=? WHERE id=?', (dump(p), project_id))
                 self.event('templates_composed', {'project_id': project_id, 'basis': 'verified_observations'})
-        cid=super().generate(project_id)
+        cid=super().generate(project_id,content_id)
         if cid and self.environment=='mock' and p.get('public_collection'):
             for platform,payload in p['template'].items():self.add_revision(cid,platform,payload)
         return cid

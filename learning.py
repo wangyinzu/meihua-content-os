@@ -36,7 +36,7 @@ def sync(app):
     with app.db:
         for job in app.db.execute('SELECT * FROM publish_jobs WHERE state="published" AND environment=?',(app.environment,)).fetchall():
             history=app.db.execute('SELECT data FROM history WHERE id=?',('runtime-'+str(job['id']),)).fetchone()
-            if not history or not job['external_id'] or not job['permalink'] or not job['published_at']:continue
+            if not history or not job['permalink'] or not job['published_at']:continue
             h=json.loads(history[0])
             if h.get('source')!=app.environment:continue
             if app.environment=='production' and (job['permalink'].startswith('mock:') or h.get('asset_type')=='mock_diagram'):continue

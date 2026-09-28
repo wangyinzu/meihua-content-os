@@ -1,0 +1,44 @@
+name: Manual owner publish and analytics receipt
+on:
+  repository_dispatch:
+    types: [content_os_manual_feedback]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  record:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Read the authenticated Owner request
+        env:
+          GITHUB_EVENT_JSON: ${{ toJSON(github.event) }}
+        run: |
+          git fetch origin control-center-pages --depth=1
+          python - <<'PY'
+          import json,os,subprocess
+          control=json.loads(subprocess.check_output(['git','show','origin/control-center-pages:control-plane.json']))
+          request=control.get('pending_owner_operation') or {}
+          event=json.loads(os.environ.get('GITHUB_EVENT_JSON','{}'))
+          if request.get('request_id')!=event.get('client_payload',{}).get('request_id') or request.get('kind') not in ('publish_receipt','metrics') or not request.get('actor'):
+              raise SystemExit('invalid_owner_feedback_request')
+          payload=dict(request['payload']);payload['actor']=request['actor']
+          with open('owner-request.json','w',encoding='utf-8') as out:
+              json.dump({'request_id':request['request_id'],'kind':request['kind'],'payload':payload},out,ensure_ascii=False)
+          PY
+      - run: python cloud_v1.py restore --root runtime
+      - name: Record receipt or real performance metrics without publishing or AI
+        run: python manual_feedback.py --root runtime --request owner-request.json
+      - name: Persist durable receipt and learning snapshot
+        run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"

@@ -3,7 +3,7 @@ import json,os,shutil
 from pathlib import Path
 from datetime import datetime,timezone
 from urllib.parse import urlparse
-from content_os import dump
+from content_os import dump,digest
 from live_ai_dry_run import PreparationRuntime,preparation_instruction
 from model_adapter import ResponsesAdapter,schema,usage,AIUnavailable
 from ai_decision import context,visuals,validate_editor,save_decision,decision_valid,POLICY
@@ -75,7 +75,11 @@ def prepare_existing(app,pid):
     return accepted
 
 def initialize_production_content(app,pid):
-    cid=app.generate(pid)
+    slot=getattr(app,'weekly_slot_context',None) or {}
+    content_id=('MH-'+pid.upper()+'-'+digest(
+        [slot['plan_id'],slot['day'],slot['role']])[:12].upper()
+        if slot.get('plan_id') and slot.get('day') and slot.get('role') else None)
+    cid=app.generate(pid,content_id) if content_id else app.generate(pid)
     if not cid:raise AIUnavailable('production_content_initialization_failed')
     project=next(p['data'] for p in app.rows('projects') if p['id']==pid)
     for platform in ('douyin','xiaohongshu'):
@@ -146,7 +150,7 @@ def produce(app,pid,now,auto_approve=True,automated=False):
     progress['last_successful_stage']='visual_asset_admission'
     focused=dict(data,eligible_projects=[candidate],visual_analysis=observations,visually_available_projects=[pid])
     progress['stage']='compose'
-    prompt=preparation_instruction('editor',POLICY+''' Use the sole supplied qualified project. Return selected_project,candidates,rejected,reason (a string),risks (an array),confidence (a JSON number from 0 to 1),visual_analysis,platforms. For each platform, return a flat draft object with title,body,attribution,source_url,asset_ids,cover_asset,fact_ids,platform,rule_version,hashtags. Do not nest these fields under template or replace them with template metadata. Keep attribution,source_url and rule_version exactly as supplied. Keep source titles, URLs, and attribution in their metadata fields; never copy them into title or body. Select exactly 9 distinct supplied image IDs per platform, with its cover among them; include verified fact IDs and five relevant hashtags. Use only verified facts and visible observations; never imply Meihua participation. Preserve rights_pending as a publication limitation; do not claim publish clearance.''')
+    prompt=preparation_instruction('editor',POLICY+''' Use the sole supplied qualified project. Return selected_project,candidates,rejected,reason (a string),risks (an array),confidence (a JSON number from 0 to 1),visual_analysis,platforms. For each platform, return a flat draft object with title,body,attribution,source_url,asset_ids,cover_asset,fact_ids,platform,rule_version,hashtags. Do not nest these fields under template or replace them with template metadata. Keep attribution,source_url and rule_version exactly as supplied. Keep source titles, URLs, and attribution in their metadata fields; never copy them into title or body. Never mention public-source titles, source pages or production-process language in title/body. Start from a specific visible design feature, avoid generic “这组图片” openings, and vary sentence structure across projects. Select exactly 9 distinct supplied image IDs per platform, with its cover among them; include verified fact IDs and five relevant hashtags. Use only verified facts and visible observations; never imply Meihua participation. Preserve rights_pending as a publication limitation; do not claim publish clearance.''')
     result,ids=resume_call(adapter,'editor','main',focused,now,prompt);calls+=ids
     progress['stage']='compose_validation'
     validate_editor(result,focused)

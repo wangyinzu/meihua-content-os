@@ -15,6 +15,12 @@ on:
         required: false
         default: false
         type: boolean
+      request_id:
+        description: Authenticated Control Center owner request
+        required: false
+        type: string
+  repository_dispatch:
+    types: [content_os_manual_weekly]
 permissions:
   contents: write
   actions: write
@@ -28,7 +34,7 @@ jobs:
     timeout-minutes: 180
     env:
       GH_TOKEN: ${{ github.token }}
-      MEIHUA_MANUAL_RUN_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.manual_run_enabled }}
+      MEIHUA_MANUAL_RUN_ENABLED: 'false'
       CLOUD_CHECKPOINT_MAX_MB: '128'
       AI_PROVIDER: openai_compatible
       AI_BASE_URL: https://zz.liulianggu.com.cn/v1
@@ -47,13 +53,25 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check persistent autonomous operation permission
         id: autonomy
+        env:
+          INPUT_MANUAL_RUN_ENABLED: ${{ inputs.manual_run_enabled }}
+          INPUT_REQUEST_ID: ${{ inputs.request_id }}
+          GITHUB_EVENT_JSON: ${{ toJSON(github.event) }}
         run: |
           git fetch origin control-center-pages --depth=1
           python - <<'PY'
           import json,os,subprocess
           control=json.loads(subprocess.check_output(['git','show','origin/control-center-pages:control-plane.json']))
-          enabled=control.get('autonomous_operation') is True and control.get('paused') is not True
-          with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('enabled='+str(enabled).lower()+'\n')
+          manual=(os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('INPUT_MANUAL_RUN_ENABLED')=='true') or os.environ.get('GITHUB_EVENT_NAME')=='repository_dispatch'
+          pending=control.get('pending_owner_operation') or {}
+          event=json.loads(os.environ.get('GITHUB_EVENT_JSON','{}'))
+          request_id=event.get('client_payload',{}).get('request_id') or os.environ.get('INPUT_REQUEST_ID')
+          owner_request=manual and pending.get('kind')=='manual_weekly' and pending.get('request_id')==request_id and bool(pending.get('actor'))
+          enabled=control.get('paused') is not True and control.get('publishing_disabled') is True and (control.get('autonomous_operation') is True or owner_request)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              out.write('enabled='+str(enabled).lower()+'\n')
+              out.write('manual_authorized='+str(bool(owner_request)).lower()+'\n')
+              out.write('request_id='+(request_id if owner_request else '')+'\n')
           PY
       - uses: actions/setup-python@v5
         if: steps.autonomy.outputs.enabled == 'true'
@@ -72,6 +90,7 @@ jobs:
         run: |
           python - <<'PY'
           import os,sqlite3
+          from pathlib import Path
           db=sqlite3.connect('runtime/live_ai/content.sqlite')
           db.row_factory=sqlite3.Row
           plan=db.execute("SELECT id FROM weekly_plans WHERE state IN ('producing','recoverable') ORDER BY week_start DESC LIMIT 1").fetchone()
@@ -83,6 +102,8 @@ jobs:
       - name: Detect an active production checkpoint in the Friday-Sunday window
         if: steps.autonomy.outputs.enabled == 'true'
         id: checkpoint
+        env:
+          MEIHUA_MANUAL_RUN_ENABLED: ${{ steps.autonomy.outputs.manual_authorized }}
         run: |
           python - <<'PY'
           import os,sqlite3
@@ -113,7 +134,7 @@ jobs:
           import os,sqlite3
           from persistence import GitHubBranchStore
           plan_id=os.environ['EXPECTED_PLAN_ID']
-          if plan_id!='week-2026-09-28':raise SystemExit('unexpected_weekly_checkpoint:'+plan_id)
+          if not plan_id:raise SystemExit('active_weekly_checkpoint_missing')
           if os.environ.get('EXPECTED_REUSE_PLAN_ID') and plan_id!=os.environ['EXPECTED_REUSE_PLAN_ID']:
               raise SystemExit('durable_checkpoint_changed_before_ai')
           payload=GitHubBranchStore().load()
@@ -151,12 +172,16 @@ jobs:
           db.close()
           if not local_plan or remote_plan.get('state')!=local_plan['state'] or local_slots!=durable_slots:
               raise SystemExit('durable_checkpoint_slot_state_mismatch')
-          if remote_plan.get('state')!='recoverable' or any(row.get('status')!='recoverable' for row in remote_slots):
-              raise SystemExit('checkpoint_is_not_14_recoverable_slots')
-          print('verified durable token_budget_version=2 and unchanged 14-slot checkpoint '+plan_id)
+          if remote_plan.get('state') not in ('producing','recoverable') or any(row.get('status') not in ('pending','recoverable','production_complete','rights_pending','needs_approval','ready_to_publish') for row in remote_slots):
+              raise SystemExit('checkpoint_state_not_resumable')
+          if json.loads((Path('runtime/live_ai/config.json')).read_text(encoding='utf-8')).get('publishing_disabled') is not True:
+              raise SystemExit('publishing_must_remain_disabled')
+          print('verified durable token_budget_version=2 and resumable 14-slot checkpoint '+plan_id)
           PY
       - name: Open run-owned AI gate
         if: steps.checkpoint.outputs.active == 'true'
+        env:
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.autonomy.outputs.request_id }}
         run: python cloud_weekly_gate.py on --run-id '${{ github.run_id }}'
       - name: Verify cloud AI admission
         if: steps.checkpoint.outputs.active == 'true'
@@ -178,7 +203,8 @@ jobs:
         if: steps.checkpoint.outputs.active == 'true'
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-          MEIHUA_MANUAL_RUN_ENABLED: ${{ env.MEIHUA_MANUAL_RUN_ENABLED }}
+          MEIHUA_MANUAL_RUN_ENABLED: ${{ steps.autonomy.outputs.manual_authorized }}
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.autonomy.outputs.request_id }}
         run: python weekly_automation.py run --root runtime ${{ env.MEIHUA_MANUAL_RUN_ENABLED == 'true' && '--manual-run' || '' }}
       - name: Persist final checkpoint
         if: always() && steps.autonomy.outputs.enabled == 'true'

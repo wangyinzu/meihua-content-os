@@ -163,7 +163,8 @@ def notify_projection():
 def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None,manual_run=False):
     if recovery and manual_run:raise ValueError('recovery_and_manual_run_are_mutually_exclusive')
     if recovery or manual_run:
-        if os.environ.get('GITHUB_ACTIONS')=='true' and (os.environ.get('GITHUB_EVENT_NAME')!='workflow_dispatch' or os.environ.get('MEIHUA_MANUAL_RUN_ENABLED')!='true'):
+        explicit=(os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('MEIHUA_MANUAL_RUN_ENABLED')=='true') or (os.environ.get('GITHUB_EVENT_NAME')=='repository_dispatch' and bool(os.environ.get('MEIHUA_OWNER_REQUEST_ID')))
+        if os.environ.get('GITHUB_ACTIONS')=='true' and not explicit:
             raise ValueError('manual_run_requires_explicit_dispatch')
     now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai')
     try:

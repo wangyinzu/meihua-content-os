@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
 from content_os import dump,digest
@@ -18,7 +19,12 @@ Do not change rules, licenses, fact registry, publishing state or approvals. No 
 Missing commercial-use or redistribution evidence is a publication-only rights_pending status for the human Owner; it does not block private internal production. Never assert clearance or change that status.
 Use actual history, platform differences and comparable analytics. Explain uncertainty and missing data.
 Describe visible composition as interpretation, never infer project facts from an image.
+Final title/body must not contain public-source titles, source-page references, or production-process language such as “根据素材”. Start with a specific visible design feature, not a generic “这组图片” opening. Vary sentence structure across projects; use only verified facts and visible observations.
 '''
+
+def copy_opening(body):
+    line=re.split(r'[。！？!?\n]',body.strip(),maxsplit=1)[0]
+    return re.sub(r'[\s，。！？：:、“”"\'（）()【】\[\]·—-]+','',line).casefold()
 
 
 def decision_valid(app,cid,platform):
@@ -68,8 +74,13 @@ def context(app):
     snapshots=[dict(r) for r in app.db.execute('SELECT s.job_id,s.window,s.collected_at,s.quality,s.data FROM snapshots s JOIN publish_jobs j ON j.id=s.job_id WHERE j.environment=? ORDER BY collected_at DESC LIMIT 300',(app.environment,))]
     for row in snapshots:row['data']=json.loads(row['data'])
     snapshots=[r for r in snapshots if r['data'].get('source')==('official' if app.environment=='production' else 'mock')]
+    openings=[]
+    for row in app.db.execute('SELECT data FROM revisions ORDER BY created_at DESC LIMIT 80'):
+        draft=json.loads(row['data'])
+        if isinstance(draft.get('body'),str):openings.append(copy_opening(draft['body']))
     data={'environment':app.environment,'account_bible':app.rows('rules'),
           'history':app.rows('history'),'eligible_projects':eligible,'blocked_projects':blocked,
+          'recent_copy_openings':[x for x in openings if x],
           'queue':[dict(r) for r in app.db.execute('SELECT * FROM queue ORDER BY day DESC LIMIT 28')],
           'snapshots':snapshots,'strategy_weights':app.setting('strategy_weights') or {},
           'platforms':{pl: {'handle':app.account(pl).get('handle'),'integration':app.adapter(pl).capabilities()['status']} for pl in ('douyin','xiaohongshu')},
@@ -112,6 +123,12 @@ def validate_editor(result, data):
         if not isinstance(draft,dict):raise AIUnavailable('invalid_draft')
         for key in ('title','body','attribution','source_url'):
             if not isinstance(draft.get(key),str) or not draft[key].strip():raise AIUnavailable('missing_draft_field')
+        final_text=draft['title']+'\n'+draft['body']
+        if re.search(r'公开来源标题|来源页面标题|来源页面|公开来源页|根据素材|根据图片素材|素材来源页|生产流程',final_text,re.I):
+            raise AIUnavailable('internal_source_language_in_final_copy')
+        if re.match(r'^这组图片',draft['body'].strip()):raise AIUnavailable('generic_copy_opening')
+        opening=copy_opening(draft['body'])
+        if opening and opening in data.get('recent_copy_openings',[]):raise AIUnavailable('repeated_copy_opening')
         ids=draft.get('asset_ids',[])
         if len(ids)<9 or len(ids)!=len(set(ids)) or not set(ids)<=allowed_assets or draft.get('cover_asset') not in ids:
             raise AIUnavailable('invalid_asset_selection')

@@ -17,11 +17,14 @@ def sync_durable_gate(root,enabled):
     config['ai_enabled']=enabled
     path.write_text(dump(config),encoding='utf-8')
     return GitHubBranchStore().save(export_state(root))
-def update(action,run_id,root='runtime'):
+def update(action,run_id,root='runtime',owner_request_id=None):
     item=api(f'contents/control-plane.json?ref={BRANCH}');state=json.loads(base64.b64decode(item['content']))
-    if state.get('publishing_disabled') is not True or state.get('paused') or state.get('autonomous_operation') is not True:raise RuntimeError('weekly_gate_refused')
+    pending=state.get('pending_owner_operation') or {}
+    owner_request=bool(owner_request_id and pending.get('request_id')==owner_request_id and pending.get('actor') and pending.get('kind') in ('manual_weekly','recover_weekly'))
     gate=state.get('weekly_gate')
     if action=='on':
+        if state.get('publishing_disabled') is not True or state.get('paused') or (state.get('autonomous_operation') is not True and not owner_request):raise RuntimeError('weekly_gate_refused')
+        if gate or state.get('ai_enabled') is True:raise RuntimeError('weekly_gate_already_owned')
         gate={'run_id':run_id,'opened_at':datetime.now(timezone.utc).isoformat()};state['weekly_gate']=gate;state['ai_enabled']=True
     elif gate and gate.get('run_id')==run_id:
         state['ai_enabled']=False;state.pop('weekly_gate',None)
@@ -33,4 +36,4 @@ def update(action,run_id,root='runtime'):
     durable_sha=sync_durable_gate(root,state['ai_enabled'])
     return {'changed':True,'ai_enabled':state['ai_enabled'],'durable_sha':durable_sha}
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['on','off']);p.add_argument('--run-id',required=True);p.add_argument('--root',default='runtime');a=p.parse_args();print(json.dumps(update(a.action,a.run_id,a.root)))
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['on','off']);p.add_argument('--run-id',required=True);p.add_argument('--root',default='runtime');p.add_argument('--owner-request-id',default=os.environ.get('MEIHUA_OWNER_REQUEST_ID'));a=p.parse_args();print(json.dumps(update(a.action,a.run_id,a.root,a.owner_request_id)))

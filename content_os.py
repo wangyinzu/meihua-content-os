@@ -124,11 +124,11 @@ class OS:
             self.event('revision_created', {'content_id': cid, 'platform': platform, 'version': ver})
             return ver
 
-    def generate(self, project_id):
+    def generate(self, project_id, content_id=None):
         project = next(r['data'] for r in self.rows('projects') if r['id'] == project_id)
         if not project.get('template'):
             return None
-        cid = 'MH-' + project_id.upper()
+        cid = content_id or 'MH-' + project_id.upper()
         with self.db:
             self.db.execute('INSERT OR IGNORE INTO contents VALUES(?,?,?)', (cid, project_id, project['topic']))
         for platform in PLATFORMS:

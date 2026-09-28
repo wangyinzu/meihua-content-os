@@ -68,6 +68,12 @@ def decoded(value):
 def content_library(raw,projects):
  tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
  revisions={}
+ review_rows={}
+ for row in tables.get('reviews',[]):
+  review_rows[(row['content_id'],row['platform'],row['version'])]=decoded(row['data'])
+ jobs={}
+ for row in tables.get('publish_jobs',[]):
+  jobs.setdefault((row['content_id'],row['platform']),[]).append({k:row.get(k) for k in ('id','state','published_at','permalink','external_id')})
  for row in sorted(tables.get('revisions',[]),key=lambda r:r['created_at']):
   revisions[(row['content_id'],row['platform'])]=decoded(row['data'])
  decisions={}
@@ -83,14 +89,19 @@ def content_library(raw,projects):
  completed=('production_complete','rights_pending','needs_approval','ready_to_publish')
  for slot in tables.get('weekly_slots',[]):
   if slot['status'] not in completed:continue
-  drafts={}
+  drafts={};review_statuses={};publish_statuses={}
   for platform in ('douyin','xiaohongshu'):
-   data=revisions.get((slot['content_id'],platform))
-   if data:drafts[platform]={k:data[k] for k in ('title','body','hashtags','asset_ids','cover_asset') if k in data}
-  decision=decisions.get(slot['project_id']);review=decision and decision['review'];review_platforms=decision and decision['platforms'] or {}
-  matches=bool(drafts) and all(all(drafts[pl].get(k)==review_platforms.get(pl,{}).get(k) for k in ('title','body','asset_ids')) for pl in drafts)
-  review_status='passed' if review and review.get('approved') is True and matches else 'unmatched' if review and review.get('approved') is True else 'failed' if review and review.get('approved') is False else 'missing'
-  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'drafts':drafts,'independent_review':{'status':review_status,'reviewed_at':decision['at'] if decision else None}})
+   key=(slot.get('content_id'),platform);data=revisions.get(key)
+   if data and isinstance(data.get('title'),str) and isinstance(data.get('body'),str) and len(data.get('asset_ids',[]))>=9 and data.get('cover_asset') in data.get('asset_ids',[]):
+    version=next((r['version'] for r in sorted(tables.get('revisions',[]),key=lambda r:r['created_at'],reverse=True) if (r['content_id'],r['platform'])==key),None)
+    review=review_rows.get((key[0],platform,version),{})
+    drafts[platform]={k:data[k] for k in ('title','body','hashtags','asset_ids','cover_asset') if k in data}
+    independent_pass=(review.get('internal_production_status')=='complete' and not review.get('hard_blocks')
+                      and review.get('image_check',{}).get('status')=='sufficient_for_semantic_review')
+    review_statuses[platform]={'status':'passed' if independent_pass else 'failed' if review.get('hard_blocks') else 'missing','version':version}
+    publish_statuses[platform]=jobs.get(key,[])
+  if not drafts:continue
+  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
  return sorted(library,key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
 
 def build():
@@ -114,7 +125,7 @@ def build():
    for k in ('sha256','origin','source_url'):a.pop(k,None)
  state['history']=[];state['notices']=[]
  tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
- state['publish_jobs']=[{k:r.get(k) for k in ('id','content_id','platform','state','due_at')} for r in tables.get('publish_jobs',[])]
+ state['publish_jobs']=[{k:r.get(k) for k in ('id','content_id','platform','state','due_at','published_at','permalink','external_id')} for r in tables.get('publish_jobs',[])]
  state['review_records']=[{'content_id':r['content_id'],'platform':r['platform'],'version':r['version'],'created_at':r['created_at'],'status':json.loads(r['data']).get('status')} for r in tables.get('reviews',[])]
  state['content_library']=content_library(raw,state['projects'])
  # Existing private data remains in its original database/branch; this is a derived view.
