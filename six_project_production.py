@@ -275,12 +275,18 @@ def recover_content(app,pid,now):
         for pl in targets:
             body=result['platforms'][pl]['body']
             if internal.search(result['platforms'][pl]['title']+'\n'+body) or re.match(r'^这组图片',body.strip()):raise AIUnavailable('final_copy_internal_language')
+    retry_guidance={'invalid_confidence':'Return confidence as a JSON number from 0 to 1.',
+                    'internal_source_language_in_final_copy':'Remove all source-page titles, URLs, and internal production wording from title and body.',
+                    'generic_copy_opening':'Rewrite the body with a project-specific opening; do not begin with “这组图片”.',
+                    'repeated_copy_opening':'Use a distinct opening not found in the supplied recent openings.'}
     for attempt in range(2):
-        retry_note=' Previous response had invalid confidence; return confidence as a JSON number from 0 to 1.' if attempt else ''
+        retry_note=(' Previous response was rejected: '+retry_guidance[retry_reason]+ ' Follow the same project facts and locked visual/evidence fields.'
+                    if attempt else '')
         result,call_ids=resume_call(adapter,'editor','main',data_note,now,prompt+retry_note,force_regenerate=bool(attempt));calls+=call_ids
         try:validate_copy(result);break
         except AIUnavailable as exc:
-            if attempt or str(exc)!='invalid_confidence':raise
+            retry_reason=str(exc)
+            if attempt or retry_reason not in retry_guidance:raise
     progress.update(stage='review',last_successful_stage='compose')
     review_assets=[a for a in candidate['assets'] if a['id'] in union]
     review_images=review_visuals(app,dict(candidate,assets=review_assets),10)
