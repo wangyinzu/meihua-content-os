@@ -26,6 +26,7 @@ jobs:
         run: |
           python - <<'PY'
           import base64,json,subprocess
+          from cloud_cockpit_snapshot import public_snapshot
           path='repos/wangyinzu/meihua-content-os/contents/cockpit-view.json'
           r=subprocess.run(['gh','api',path+'?ref=control-center-pages'],capture_output=True,text=True)
           d={'branch':'control-center-pages','message':'Refresh authenticated Control Center read projection','content':base64.b64encode(open('cockpit-view.json','rb').read()).decode()}
@@ -38,8 +39,11 @@ jobs:
           r=subprocess.run(['gh','api',path+'?ref=control-center-pages'],capture_output=True,text=True)
           if r.returncode:raise SystemExit('Cannot read static snapshot')
           entry=json.loads(r.stdout);snapshot=json.loads(base64.b64decode(entry['content']))
-          snapshot['origin']['as_of']=view['origin']['as_of']
-          d={'branch':'control-center-pages','message':'Sync static snapshot generation time','sha':entry['sha'],'content':base64.b64encode(json.dumps(snapshot,ensure_ascii=False,separators=(',',':')).encode()).decode()}
+          control_entry=subprocess.run(['gh','api','repos/wangyinzu/meihua-content-os/contents/control-plane.json?ref=control-center-pages'],capture_output=True,text=True)
+          if control_entry.returncode:raise SystemExit('Cannot read latest control state')
+          control=json.loads(base64.b64decode(json.loads(control_entry.stdout)['content']))
+          snapshot=public_snapshot(view,snapshot,control)
+          d={'branch':'control-center-pages','message':'Refresh sanitized public Control Center snapshot','sha':entry['sha'],'content':base64.b64encode(json.dumps(snapshot,ensure_ascii=False,separators=(',',':')).encode()).decode()}
           p=subprocess.run(['gh','api',path,'--method','PUT','--input','-'],input=json.dumps(d),text=True,capture_output=True)
-          if p.returncode:raise SystemExit('Static snapshot timestamp sync failed')
+          if p.returncode:raise SystemExit('Static snapshot refresh failed')
           PY

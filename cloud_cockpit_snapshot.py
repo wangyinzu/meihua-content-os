@@ -1,5 +1,5 @@
 """Read existing private state and reuse Control Center projection, without running business tasks."""
-import json,subprocess,tempfile,base64,os,re
+import copy,json,subprocess,tempfile,base64,os,re
 from datetime import datetime,timezone
 from pathlib import Path
 from control_center import projection
@@ -130,6 +130,27 @@ def build():
  state['content_library']=content_library(raw,state['projects'])
  # Existing private data remains in its original database/branch; this is a derived view.
  state['origin']['as_of']=datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
+ state['origin']['read_at']=state['origin']['as_of']
  return state
+
+def public_snapshot(view,previous,control,captured_at=None):
+ captured_at=captured_at or datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
+ cached={a['id']:a for p in previous.get('projects',[]) for a in p.get('assets',[])}
+ projects=copy.deepcopy(view.get('projects',[]))
+ for project in projects:
+  for asset in project.get('assets',[]):
+   old=cached.get(asset['id'],{})
+   asset.pop('durable_asset_id',None)
+   for key in ('public_image','original_image'):
+    if old.get(key):asset[key]=old[key]
+    else:asset.pop(key,None)
+   asset['available']=bool(old.get('public_image'))
+ controls=copy.deepcopy(view.get('controls',{}))
+ controls.update(ai_enabled=control.get('ai_enabled'),autonomous_operation=control.get('autonomous_operation'),publishing_disabled=control.get('publishing_disabled') is True)
+ out=copy.deepcopy(previous)
+ out.update(projects=projects,content_library=copy.deepcopy(view.get('content_library',[])),weekly_plan=copy.deepcopy(view.get('weekly_plan')),inventory=copy.deepcopy(view.get('inventory',{})),calls=copy.deepcopy(view.get('calls',[])[-30:]),controls=controls,paused=control.get('paused'),status='Paused' if control.get('paused') else 'Snapshot',provider_status=view.get('provider_status','Unknown'),error=view.get('error'),retry_count=view.get('retry_count',0),recoverable=view.get('recoverable',False),production_records=[])
+ out['origin']={**copy.deepcopy(view.get('origin',{})),'kind':'public_snapshot','label':'最近一次云端只读投影快照（非实时）','writable':False,'snapshot':True,'control_as_of':captured_at}
+ out['autonomous_operation']={'enabled':control.get('autonomous_operation'),'changed_at':control.get('changed_at')}
+ return out
 if __name__=='__main__':
  out=Path('cockpit-view.json');out.write_text(json.dumps(build(),ensure_ascii=False),encoding='utf-8')
