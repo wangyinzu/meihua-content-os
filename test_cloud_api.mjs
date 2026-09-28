@@ -29,6 +29,16 @@ assert.equal(autonomous.value.autonomous_operation,true);assert.equal(autonomous
 const stopped=change({...autonomous.value,changed_at:null,weekly_gate:{run_id:'one'}},{action:'autonomous_off',confirmed:true,request_id:'unit-autonomy-000002'},actor);
 assert.equal(stopped.value.autonomous_operation,false);assert.equal(stopped.value.paused,true);assert.equal(stopped.value.ai_enabled,false);assert.equal('weekly_gate' in stopped.value,false);count++;
 assert.throws(()=>change(c,{action:'import_url',confirmed:true,request_id:'unit-import-00000002',project_url:'http://studio.example/project'},actor),/invalid_project_url/);count++;
+const manual=change({...c,changed_at:null},{action:'manual_weekly',confirmed:true,request_id:'unit-manual-weekly-00001'},actor);
+assert.equal(manual.value.pending_owner_operation.kind,'manual_weekly');assert.equal(manual.value.ai_enabled,false);assert.equal(manual.value.publishing_disabled,true);count++;
+const recovery=change({...c,changed_at:null},{action:'recover_weekly',confirmed:true,request_id:'unit-recovery-0000001',plan_id:'week-2026-09-28',slot_numbers:[14,2]},actor);
+assert.deepEqual(recovery.value.pending_owner_operation.slot_numbers,[2,14]);count++;
+assert.throws(()=>change({...c,changed_at:null},{action:'recover_weekly',confirmed:true,request_id:'unit-recovery-0000002',plan_id:'week-2026-09-28',slot_numbers:[2,2]},actor),/invalid_recovery_request/);count++;
+const receipt=change({...c,changed_at:null},{action:'publish_receipt',confirmed:true,request_id:'unit-receipt-00000001',content_id:'MH-WEB-ONE',platform:'douyin',published_at:new Date(Date.now()-3600000).toISOString(),url:'https://www.douyin.com/video/123'},actor);
+assert.equal(receipt.value.pending_owner_operation.kind,'publish_receipt');assert.equal(receipt.value.ai_enabled,false);count++;
+assert.throws(()=>change({...c,changed_at:null},{action:'publish_receipt',confirmed:true,request_id:'unit-receipt-00000002',content_id:'MH-WEB-ONE',platform:'douyin',published_at:new Date().toISOString(),url:'https://evil.example/video/123'},actor),/invalid_receipt/);count++;
+const metrics=change({...c,changed_at:null},{action:'metrics',confirmed:true,request_id:'unit-metrics-000000001',job_id:1,window:'24h',data:{denominator:'views',traffic_type:'organic',definition:'owner entered',views:100,saves:4}},actor);
+assert.equal(metrics.value.pending_owner_operation.window,'24h');assert.equal(metrics.value.pending_owner_operation.payload.window,'24h');count++;
 assert.equal(imageType(Uint8Array.from([0xff,0xd8,0xff])),'image/jpeg');count++;
 assert.equal(imageType(Uint8Array.from([0x89,0x50,0x4e,0x47])),'image/png');count++;
 assert.equal(imageType(Uint8Array.from([0x52,0x49,0x46,0x46,0,0,0,0,0x57,0x45,0x42,0x50])),'image/webp');count++;
@@ -40,6 +50,7 @@ assert.equal(liveStatus({providerStatus:'Healthy'}),'Healthy');assert.equal(live
 const ui=readFileSync(new URL('./control-center/app.js',import.meta.url),'utf8');
 assert.match(ui,/journalLimit=6/);assert.match(ui,/id="journalMore"/);count++;
 const contentPage=ui.match(/function finalDraft[\s\S]*?function bindFinalPackages[^\n]*/)[0];
-assert.match(contentPage,/data\.content_library/);assert.match(contentPage,/暂无最终稿/);assert.match(contentPage,/s\.independent_review\?\.status/);assert.doesNotMatch(contentPage,/production_records|attribution|source_url|blocked|recoverable|data-asset|bindAssets\(\)/);count++;
+assert.match(contentPage,/data\.content_library/);assert.match(contentPage,/暂无最终稿/);assert.match(contentPage,/s\.reviews\?\.\[pl\]\?\.status/);assert.match(contentPage,/data-receipt-form/);assert.doesNotMatch(contentPage,/production_records|attribution|source_url|data-asset|bindAssets\(\)/);count++;
+assert.match(ui,/生成未来 7 天内容/);assert.match(ui,/全部历史/);assert.match(ui,/data-metrics-form/);count++;
 assert.match(ui,/getBoundingClientRect\(\).*e\.clientX<r\.left/);count++;
 console.log(count+' cloud API security assertions passed');
