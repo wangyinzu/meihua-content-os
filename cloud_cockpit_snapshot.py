@@ -1,5 +1,5 @@
 """Read existing private state and reuse Control Center projection, without running business tasks."""
-import json,subprocess,tempfile,base64,os
+import json,subprocess,tempfile,base64,os,re
 from datetime import datetime,timezone
 from pathlib import Path
 from control_center import projection
@@ -95,12 +95,12 @@ def content_library(raw,projects):
    if data and isinstance(data.get('title'),str) and isinstance(data.get('body'),str) and len(data.get('asset_ids',[]))>=9 and data.get('cover_asset') in data.get('asset_ids',[]):
     version=next((r['version'] for r in sorted(tables.get('revisions',[]),key=lambda r:r['created_at'],reverse=True) if (r['content_id'],r['platform'])==key),None)
     review=review_rows.get((key[0],platform,version),{})
-    drafts[platform]={k:data[k] for k in ('title','body','hashtags','asset_ids','cover_asset') if k in data}
     independent_pass=(review.get('internal_production_status')=='complete' and not review.get('hard_blocks')
                       and review.get('image_check',{}).get('status')=='sufficient_for_semantic_review')
     review_statuses[platform]={'status':'passed' if independent_pass else 'failed' if review.get('hard_blocks') else 'missing','version':version}
     publish_statuses[platform]=jobs.get(key,[])
-  if not drafts:continue
+    if re.search(r'公开来源标题|来源页面标题|来源页面|公开来源页|根据素材|根据图片素材|素材来源页|生产流程',data['title']+'\n'+data['body'],re.I) or re.match(r'^这组图片',data['body'].strip()):continue
+    drafts[platform]={k:data[k] for k in ('title','body','hashtags','asset_ids','cover_asset') if k in data}
   library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
  return sorted(library,key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
 
