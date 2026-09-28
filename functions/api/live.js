@@ -1,7 +1,18 @@
 import {authenticate,file,github,validateControl,reply,failure} from '../../cloud_api/shared.js';
-export function attachAssetRoutes(state){
+export function attachAssetRoutes(state,fallback={}){
+ const cached=new Map((fallback.projects||[]).flatMap(project=>(project.assets||[]).map(asset=>[asset.id,asset])));
  for(const project of state.projects||[])for(const asset of project.assets||[]){
+  const previous=cached.get(asset.id);
   if(asset.durable_asset_id){asset.public_image=`/api/asset?id=${encodeURIComponent(asset.id)}`;asset.available=true;}
+  else{
+   const image=previous?.public_image||asset.public_image;
+   if(typeof image==='string'&&/^\/?images\/[A-Za-z0-9._-]+$/.test(image)){
+    asset.public_image='/'+image.replace(/^\//,'');
+    const original=previous?.original_image||asset.original_image;
+    if(typeof original==='string'&&/^\/?images\/[A-Za-z0-9._-]+$/.test(original))asset.original_image='/'+original.replace(/^\//,'');
+    asset.available=true;
+   }
+  }
   delete asset.durable_asset_id;
  }
  return state;
@@ -11,8 +22,8 @@ export function liveStatus({paused,running,error,providerStatus}){
 }
 export async function onRequestGet({request,env}){try{
  await authenticate(request,env);
- const [view,control,runs]=await Promise.all([file(env,'cockpit-view.json'),file(env,'control-plane.json'),github(env,'actions/runs?per_page=10')]);
- const c=validateControl(control.value),state=attachAssetRoutes(view.value);
+ const [view,control,runs,fallback]=await Promise.all([file(env,'cockpit-view.json'),file(env,'control-plane.json'),github(env,'actions/runs?per_page=10'),file(env,'control-center/state.json')]);
+ const c=validateControl(control.value),state=attachAssetRoutes(view.value,fallback.value);
  state.origin={...state.origin,writable:true,kind:'cloud_live',label:'云端最新持久化记录',checked_at:new Date().toISOString()};
  state.paused=c.paused;state.controls={...state.controls,ai_enabled:c.ai_enabled,autonomous_operation:c.autonomous_operation,publishing_disabled:true};
  state.autonomous_operation={enabled:c.autonomous_operation,changed_at:c.changed_at||null,next_schedule:'每周四 09:00（Asia/Shanghai）补库；周五至周日 09:00 续跑生产'};
