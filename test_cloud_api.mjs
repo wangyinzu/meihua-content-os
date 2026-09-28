@@ -50,7 +50,7 @@ assert.equal(liveStatus({providerStatus:'Healthy'}),'Recorded calls include succ
 const ui=readFileSync(new URL('./control-center/app.js',import.meta.url),'utf8');assert.match(ui,/Recent provider status/);assert.match(ui,/not a live health check/);count++;
 assert.match(ui,/journalLimit=6/);assert.match(ui,/id="journalMore"/);count++;
 const contentPage=ui.match(/function finalDraft[\s\S]*?function bindFinalPackages[^\n]*/)[0];
-assert.match(contentPage,/data\.content_library/);assert.match(contentPage,/暂无最终稿/);assert.match(contentPage,/s\.reviews\?\.\[pl\]\?\.status/);assert.match(contentPage,/data-receipt-form/);assert.doesNotMatch(contentPage,/production_records|attribution|source_url|data-asset|bindAssets\(\)/);count++;
+assert.match(contentPage,/data\.content_library/);assert.match(contentPage,/暂无最终稿/);assert.match(contentPage,/s\.reviews\?\.\[pl\]\?\.status/);assert.match(contentPage,/data-receipt-form/);assert.match(contentPage,/function visualPackage/);assert.match(contentPage,/pkg\?\.cover_asset/);assert.match(contentPage,/finalVisualPackage\(s,p\)/);assert.doesNotMatch(contentPage,/production_records|attribution|source_url|data-asset|bindAssets\(\)/);const copyRenderer=contentPage.match(/function finalPackage\(s,p,pl,d\)[\s\S]*?function finalVisualPackage/)[0];assert.doesNotMatch(copyRenderer,/final-images/);count++;
 assert.match(ui,/生成未来 7 天内容/);assert.match(ui,/全部历史/);assert.match(ui,/data-metrics-form/);count++;
 assert.match(ui,/function publication\(s\)/);assert.match(ui,/部分已发布/);count++;
 assert.match(ui,/reviewFailed\?\'Review未通过\'/);assert.match(ui,/filter\(pl=>!finalDraft\(s\.drafts\?\.\[pl\]\)\)/);count++;
