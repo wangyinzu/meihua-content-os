@@ -208,6 +208,10 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
             plan=app.db.execute('''SELECT p.* FROM weekly_plans p JOIN manual_weekly_batches m ON m.plan_id=p.id
                                    WHERE p.id=? AND p.state='producing' ''',(plan_id,)).fetchone()
             if not plan:raise ValueError('manual_batch_checkpoint_mismatch')
+        elif recovery and plan_id:
+            states=('recoverable','production_complete') if content_recovery else ('recoverable',)
+            plan=app.db.execute('SELECT * FROM weekly_plans WHERE id=? AND state IN ('+','.join('?' for _ in states)+')',(plan_id,*states)).fetchone()
+            if not plan:raise ValueError('recovery_checkpoint_mismatch')
         elif content_recovery:
             plan=app.db.execute('SELECT * FROM weekly_plans WHERE id=? AND state IN ("recoverable","production_complete")',(plan_id,)).fetchone()
             if not plan:raise ValueError('content_recovery_checkpoint_mismatch')

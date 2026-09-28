@@ -60,6 +60,25 @@ class WeeklyAutomationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'manual_batch_inventory_insufficient:13/14'):
                 create_manual_batch(self.root,'dddddddd-dddd-4ddd-8ddd-dddddddddddd','2026-09-28')
         self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],2)
+    def test_recovery_selects_the_requested_manual_batch_excluded_from_auto_weekly(self):
+        automatic=create_plan(self.app,self.ids,self.now);self.app.close()
+        with patch('weekly_automation.durable_candidates',return_value=self.ids):
+            batch=create_manual_batch(self.root,'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','2026-09-28')
+        from live_ai_dry_run import PreparationRuntime
+        app=PreparationRuntime(self.root/'live_ai');schema(app)
+        app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(batch['plan_id'],))
+        app.db.execute('UPDATE weekly_slots SET status="recoverable" WHERE plan_id=?',(batch['plan_id'],));app.db.commit();app.close()
+        seen=[]
+        def producer(app,pid,now,auto_approve,automated):
+            seen.append((pid,auto_approve,automated))
+            return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
+        result=run(self.root,self.now,producer,persist=False,recovery=True,plan_id=batch['plan_id'],slot_numbers=[1])
+        self.assertEqual(result['plan_id'],batch['plan_id']);self.assertEqual((result['completed'],result['failed']),(1,13))
+        self.assertEqual(len(seen),1);self.assertEqual(seen[0],(self.ids[0],False,False))
+        self.app=PreparationRuntime(self.root/'live_ai');schema(self.app)
+        self.assertEqual(active(self.app)['id'],automatic)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],2)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots WHERE plan_id=?',(batch['plan_id'],)).fetchone()[0],14)
     def test_weekly_budget_migrates_from_history_to_token_first_caps(self):
         from model_adapter import schema as ai_schema
         ai_schema(self.app)
