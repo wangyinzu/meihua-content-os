@@ -52,5 +52,6 @@ assert.match(ui,/journalLimit=6/);assert.match(ui,/id="journalMore"/);count++;
 const contentPage=ui.match(/function finalDraft[\s\S]*?function bindFinalPackages[^\n]*/)[0];
 assert.match(contentPage,/data\.content_library/);assert.match(contentPage,/暂无最终稿/);assert.match(contentPage,/s\.reviews\?\.\[pl\]\?\.status/);assert.match(contentPage,/data-receipt-form/);assert.doesNotMatch(contentPage,/production_records|attribution|source_url|data-asset|bindAssets\(\)/);count++;
 assert.match(ui,/生成未来 7 天内容/);assert.match(ui,/全部历史/);assert.match(ui,/data-metrics-form/);count++;
+assert.match(ui,/function publication\(s\)/);assert.match(ui,/部分已发布/);count++;
 assert.match(ui,/getBoundingClientRect\(\).*e\.clientX<r\.left/);count++;
 console.log(count+' cloud API security assertions passed');
