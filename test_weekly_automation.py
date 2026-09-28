@@ -4,7 +4,7 @@ from unittest.mock import patch
 from datetime import datetime,timezone
 from pathlib import Path
 from fixtures import init_mock
-from weekly_automation import schema,create_plan,create_supply_checkpoint,run,swap,next_monday,active,supply,authorize_budget,failure_message
+from weekly_automation import schema,create_plan,create_manual_batch,create_supply_checkpoint,run,swap,next_monday,active,supply,authorize_budget,failure_message
 from persistence import export_state,restore_state
 from control_center import projection
 
@@ -24,6 +24,42 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual(len(rows),14);self.assertEqual(len({r['day'] for r in rows}),7)
         self.assertTrue(all({x['role'] for x in rows if x['day']==d}=={'primary','backup'} for d in {r['day'] for r in rows}))
         self.assertEqual([r['role'] for r in rows],['primary']*7+['backup']*7)
+    def test_manual_batches_are_independent_and_auto_weekly_ignores_them(self):
+        automatic=create_plan(self.app,self.ids,self.now);self.app.close()
+        with patch('weekly_automation.durable_candidates',return_value=self.ids):
+            request='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+            one=create_manual_batch(self.root,request,'2026-09-28')
+            retry=create_manual_batch(self.root,request,'2026-09-28')
+            two=create_manual_batch(self.root,'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','2026-09-28')
+        self.assertNotEqual(one['plan_id'],two['plan_id'])
+        self.assertEqual(retry['plan_id'],one['plan_id']);self.assertEqual(retry['state'],'already_created')
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai');schema(self.app)
+        self.assertEqual(active(self.app)['id'],automatic)
+        for result in (one,two):
+            slots=self.app.db.execute('SELECT status,role FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(result['plan_id'],)).fetchall()
+            self.assertEqual(len(slots),14);self.assertTrue(all(x['status']=='pending' for x in slots))
+            self.assertEqual([x['role'] for x in slots],['primary']*7+['backup']*7)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],3)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots WHERE plan_id=?',(automatic,)).fetchone()[0],14)
+    def test_manual_batch_produces_only_its_slots_and_requires_existing_candidates(self):
+        automatic=create_plan(self.app,self.ids,self.now);self.app.close()
+        with patch('weekly_automation.durable_candidates',return_value=self.ids):
+            batch=create_manual_batch(self.root,'cccccccc-cccc-4ccc-8ccc-cccccccccccc','2026-09-28')
+        calls=[]
+        def producer(app,pid,now,auto_approve,automated):
+            calls.append(pid);self.assertFalse(automated)
+            return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
+        result=run(self.root,self.now,producer,persist=False,manual_run=True,plan_id=batch['plan_id'])
+        self.assertEqual((result['plan_id'],result['completed'],result['failed']),(batch['plan_id'],14,0))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai');schema(self.app)
+        self.assertEqual(len(calls),14)
+        self.assertEqual(self.app.db.execute('SELECT state FROM weekly_plans WHERE id=?',(automatic,)).fetchone()['state'],'producing')
+        with patch('weekly_automation.durable_candidates',return_value=self.ids[:13]):
+            with self.assertRaisesRegex(ValueError,'manual_batch_inventory_insufficient:13/14'):
+                create_manual_batch(self.root,'dddddddd-dddd-4ddd-8ddd-dddddddddddd','2026-09-28')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],2)
     def test_weekly_budget_migrates_from_history_to_token_first_caps(self):
         from model_adapter import schema as ai_schema
         ai_schema(self.app)

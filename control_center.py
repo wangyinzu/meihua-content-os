@@ -167,7 +167,7 @@ def projection(root,source='cloud'):
         'usd_unknown_calls':sum(c.get('cost') is None for c in week_calls),
         'emergency_usd_cap_per_run':ai.get('emergency_usd_cap',130)}
     model_names=sorted({c['model'] for c in calls})
-    weekly=[];plan=next(iter(sorted(t.get('weekly_plans',[]),key=lambda x:x['week_start'],reverse=True)),None)
+    weekly=[];plan=next(iter(sorted(t.get('weekly_plans',[]),key=lambda x:(x['state'] in ('supplying','producing','recoverable'),x['week_start'],x['updated_at']),reverse=True)),None)
     if plan:
         revision={(r['content_id'],r['platform']):decode(r['data']) for r in t.get('revisions',[])}
         review={(r['content_id'],r['platform']):decode(r['data']) for r in t.get('reviews',[])}

@@ -21,7 +21,12 @@ def _state(bad_copy=False):
     raw={'state':{'live_ai':{'tables':[
         {'name':'reviews','rows':review_rows},{'name':'publish_jobs','rows':[]},
         {'name':'revisions','rows':revisions},{'name':'ai_decisions','rows':[decision]},
+        {'name':'weekly_plans','rows':[{'id':'week-2026-09-28','week_start':'2026-09-28','state':'production_complete'},
+                                      {'id':'week-2026-10-05-batch-a1b2c3d4e5f6','week_start':'2026-10-05','state':'production_complete'}]},
+        {'name':'manual_weekly_batches','rows':[{'plan_id':'week-2026-10-05-batch-a1b2c3d4e5f6','request_id':'unit-request-12345678'}]},
         {'name':'weekly_slots','rows':[{'plan_id':'week-2026-09-28','content_id':'content-one','day':'2026-09-28',
+             'role':'primary','status':'production_complete','project_id':'project-one'},
+            {'plan_id':'week-2026-10-05-batch-a1b2c3d4e5f6','content_id':'content-two','day':'2026-10-05',
              'role':'primary','status':'production_complete','project_id':'project-one'}]},
     ]}}}
     return raw,[{'id':'project-one','name':'Project One'}],ids
@@ -42,3 +47,12 @@ def test_invalid_copy_does_not_hide_existing_canonical_cover_or_image_order():
     assert item['visual_package']['cover_asset']==ids[0]
     assert item['visual_package']['image_order']==ids
     assert 'xiaohongshu' not in item['drafts']
+
+
+def test_content_inventory_labels_manual_and_auto_batches_without_replacing_history():
+    raw,projects,_=_state()
+    items=content_library(raw,projects)
+    assert len(items)==2
+    assert (items[0]['batch_label'],items[0]['batch_start'],items[0]['batch_end'])==('Auto Weekly','2026-09-28','2026-10-04')
+    manual=next(item for item in items if item['plan_id'].endswith('a1b2c3d4e5f6'))
+    assert (manual['batch_label'],manual['batch_start'],manual['batch_end'])==('Manual','2026-10-05','2026-10-11')

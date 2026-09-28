@@ -3,7 +3,7 @@ import argparse,json,os,re,sqlite3,subprocess,uuid
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from content_os import dump,utcnow
+from content_os import digest,dump,utcnow
 from fixtures import init_mock
 from live_ai_dry_run import PreparationRuntime
 from persistence import GitHubBranchStore,export_state
@@ -79,6 +79,8 @@ def schema(app):
       plan_id TEXT NOT NULL,day TEXT NOT NULL,role TEXT NOT NULL,project_id TEXT NOT NULL,
       stage TEXT NOT NULL,exception_type TEXT NOT NULL,message TEXT NOT NULL,
       last_successful_stage TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(plan_id,day,role));
+    CREATE TABLE IF NOT EXISTS manual_weekly_batches(
+      plan_id TEXT PRIMARY KEY REFERENCES weekly_plans(id),request_id TEXT NOT NULL UNIQUE);
     ''')
 
 def failure_message(exc):
@@ -91,7 +93,10 @@ def next_monday(now):
     return local+timedelta(days=(7-local.weekday())%7 or 7)
 
 def active(app):
-    return app.db.execute("SELECT * FROM weekly_plans WHERE state IN ('supplying','producing','recoverable') ORDER BY week_start DESC LIMIT 1").fetchone()
+    return app.db.execute("""SELECT p.* FROM weekly_plans p
+      WHERE p.state IN ('supplying','producing','recoverable')
+      AND NOT EXISTS(SELECT 1 FROM manual_weekly_batches m WHERE m.plan_id=p.id)
+      ORDER BY p.week_start DESC LIMIT 1""").fetchone()
 
 def create_plan(app,project_ids,now,plan_id=None):
     if plan_id:
@@ -107,6 +112,32 @@ def create_plan(app,project_ids,now,plan_id=None):
             app.db.execute('INSERT OR IGNORE INTO weekly_slots VALUES(?,?,?,?,?,?,?)',(ident,day,role,None,pid,'pending',i))
         app.event('weekly_plan_created',{'plan_id':ident,'week_start':start.isoformat(),'slots':14,'timezone':'Asia/Shanghai'})
     return ident
+
+def create_manual_batch(root,request_id,week_start):
+    if not re.fullmatch(r'[a-f0-9-]{16,80}',request_id or ''):raise ValueError('invalid_manual_batch_request')
+    try:start=date.fromisoformat(week_start)
+    except (TypeError,ValueError):raise ValueError('invalid_manual_batch_week_start') from None
+    if start.weekday()!=0:raise ValueError('manual_batch_must_start_monday')
+    root=Path(root);app=PreparationRuntime(root/'live_ai')
+    try:
+        schema(app)
+        prior=app.db.execute('SELECT plan_id FROM manual_weekly_batches WHERE request_id=?',(request_id,)).fetchone()
+        if prior:return {'state':'already_created','plan_id':prior['plan_id'],'week_start':week_start}
+        projects=durable_candidates(app)
+        if len(projects)<14:raise ValueError(f'manual_batch_inventory_insufficient:{len(projects)}/14')
+        ident=f'week-{week_start}-batch-{digest(request_id)[:12]}'
+        with app.db:
+            app.db.execute('INSERT INTO weekly_plans VALUES(?,?,?,"producing",14,0,0,?,?,NULL)',
+                           (ident,start.isoformat(),'Asia/Shanghai',utcnow(),utcnow()))
+            app.db.execute('INSERT INTO manual_weekly_batches VALUES(?,?)',(ident,request_id))
+            for i,pid in enumerate(projects[:14]):
+                day=(start+timedelta(days=i if i<7 else i-7)).isoformat()
+                app.db.execute('INSERT INTO weekly_slots VALUES(?,?,?,?,?,?,?)',
+                               (ident,day,'primary' if i<7 else 'backup',None,pid,'pending',i))
+            app.event('weekly_plan_created',{'plan_id':ident,'week_start':week_start,'slots':14,
+                                             'timezone':'Asia/Shanghai','batch_type':'manual'})
+        return {'state':'producing','plan_id':ident,'week_start':week_start,'qualified':len(projects),'slots':14}
+    finally:app.close()
 
 def create_supply_checkpoint(app,now):
     start=next_monday(now);ident='week-'+start.isoformat()
@@ -173,7 +204,11 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
         ai_schema(app);schema(app);app.ai_run_id=os.environ.get('GITHUB_RUN_ID') or f'weekly-{uuid.uuid4().hex}'
         app.weekly_ai_calls_at_start=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,app.ai_run_id)).fetchone()[0]
         app.weekly_ai_tokens_at_start=app.db.execute('SELECT COALESCE(SUM(COALESCE(total_tokens,input_tokens+output_tokens,reserved_tokens)),0) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,app.ai_run_id)).fetchone()[0];plan=active(app)
-        if content_recovery:
+        if manual_run and plan_id:
+            plan=app.db.execute('''SELECT p.* FROM weekly_plans p JOIN manual_weekly_batches m ON m.plan_id=p.id
+                                   WHERE p.id=? AND p.state='producing' ''',(plan_id,)).fetchone()
+            if not plan:raise ValueError('manual_batch_checkpoint_mismatch')
+        elif content_recovery:
             plan=app.db.execute('SELECT * FROM weekly_plans WHERE id=? AND state IN ("recoverable","production_complete")',(plan_id,)).fetchone()
             if not plan:raise ValueError('content_recovery_checkpoint_mismatch')
         if not plan:return {'state':'no_active_plan'}
@@ -254,7 +289,11 @@ def execute(root,force=False,manual_run=False):
     GitHubBranchStore().save(export_state(root));return result
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute','create-manual-batch']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');p.add_argument('--request-id');p.add_argument('--week-start');a=p.parse_args()
     numbers=[int(x) for x in a.slot_numbers.split(',')] if a.slot_numbers else None
-    result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run,content_recovery=a.content_recovery) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
+    if a.command=='create-manual-batch':
+        if not a.request_id or not a.week_start:raise SystemExit('manual_batch_request_required')
+        result=create_manual_batch(a.root,a.request_id,a.week_start)
+        GitHubBranchStore().save(export_state(a.root))
+    else:result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run,content_recovery=a.content_recovery) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
     print(json.dumps(result,ensure_ascii=False))

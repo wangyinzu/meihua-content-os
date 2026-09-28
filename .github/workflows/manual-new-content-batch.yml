@@ -1,0 +1,127 @@
+name: Manual new 7-day content batch
+on:
+  repository_dispatch:
+    types: [content_os_manual_new_batch]
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: meihua-content-os-state
+  cancel-in-progress: false
+jobs:
+  create-and-produce:
+    if: ${{ github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MEIHUA_MANUAL_RUN_ENABLED: 'true'
+      CLOUD_CHECKPOINT_MAX_MB: '128'
+      AI_PROVIDER: openai_compatible
+      AI_BASE_URL: https://zz.liulianggu.com.cn/v1
+      AI_API_KEY: ${{ secrets.AI_API_KEY }}
+      MODEL_FAST: gpt-6-luna
+      MODEL_MAIN: gpt-6-luna
+      MODEL_REASONING: gpt-6-luna
+      AI_REASONING_EFFORT_FAST: medium
+      AI_REASONING_EFFORT_MAIN: medium
+      AI_REASONING_EFFORT_REASONING: medium
+      AI_REQUEST_TIMEOUT_SECONDS: '180'
+      AI_RUN_WINDOWS: '{"timezone":"Asia/Shanghai","daily":[{"weekdays":[1,2,3,4,5,6,7],"start":"08:45","end":"12:15"}],"weekly":[]}'
+      MAX_AI_CALLS_PER_HOUR: '84'
+      MAX_AI_CALLS_PER_DAY: '84'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify authenticated owner request and safe controls
+        id: authorize
+        env:
+          GITHUB_EVENT_JSON: ${{ toJSON(github.event) }}
+        run: |
+          git fetch origin control-center-pages --depth=1
+          python - <<'PY'
+          import json,os,subprocess
+          from datetime import date
+          event=json.loads(os.environ['GITHUB_EVENT_JSON'])
+          request_id=event.get('client_payload',{}).get('request_id')
+          if not request_id:raise SystemExit('manual_batch_request_missing')
+          c=json.loads(subprocess.check_output(['git','show','origin/control-center-pages:control-plane.json']))
+          p=c.get('pending_owner_operation') or {}
+          start=p.get('week_start')
+          if (p.get('kind')!='manual_new_batch' or p.get('request_id')!=request_id or not p.get('actor')
+              or not start or date.fromisoformat(start).weekday()!=0):raise SystemExit('manual_batch_owner_authorization_missing')
+          if c.get('paused') is not False or c.get('publishing_disabled') is not True or c.get('ai_enabled') is not False or c.get('weekly_gate'):
+              raise SystemExit('manual_batch_control_state_unsafe')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              out.write('request_id='+request_id+'\nweek_start='+start+'\n')
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python cloud_v1.py restore --root runtime
+      - name: Regression before production
+        run: python -m unittest test_weekly_automation test_ai_guardrails test_budget_resume test_image_policy test_six_project_production test_cloud_snapshot_projection test_learning
+      - name: Apply and persist token-budget migration
+        run: python -c "from pathlib import Path;from weekly_automation import authorize_budget;print(authorize_budget(Path('runtime')))"
+      - name: Create one independent batch from existing durable candidates
+        id: batch
+        env:
+          REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
+          WEEK_START: ${{ steps.authorize.outputs.week_start }}
+        run: |
+          python weekly_automation.py create-manual-batch --root runtime --request-id "$REQUEST_ID" --week-start "$WEEK_START" | tee batch.json
+          python -c "import json,os;d=json.load(open('batch.json'));assert d['state']=='producing',d;assert d['slots']==14,d;open(os.environ['GITHUB_OUTPUT'],'a').write('plan_id='+d['plan_id']+'\\n')"
+      - name: Verify new batch, durable checkpoint and publishing lock
+        env:
+          PLAN_ID: ${{ steps.batch.outputs.plan_id }}
+        run: |
+          python - <<'PY'
+          import json,os,sqlite3
+          from pathlib import Path
+          from persistence import GitHubBranchStore
+          plan_id=os.environ['PLAN_ID']
+          db=sqlite3.connect('runtime/live_ai/content.sqlite');db.row_factory=sqlite3.Row
+          plan=db.execute('SELECT * FROM weekly_plans WHERE id=?',(plan_id,)).fetchone()
+          slots=db.execute('SELECT status FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan_id,)).fetchall()
+          manual=db.execute('SELECT request_id FROM manual_weekly_batches WHERE plan_id=?',(plan_id,)).fetchone()
+          if not plan or plan['state']!='producing' or len(slots)!=14 or any(s['status']!='pending' for s in slots) or not manual:
+              raise SystemExit('manual_batch_checkpoint_invalid')
+          payload=GitHubBranchStore().load()
+          if not payload:raise SystemExit('manual_batch_durable_save_missing')
+          live=payload['state'].get('live_ai',{});tables={t['name']:t['rows'] for t in live.get('tables',[])}
+          if not any(x.get('id')==plan_id for x in tables.get('weekly_plans',[])) or sum(x.get('plan_id')==plan_id for x in tables.get('weekly_slots',[]))!=14:
+              raise SystemExit('manual_batch_durable_checkpoint_mismatch')
+          cfg=json.loads(Path('runtime/live_ai/config.json').read_text(encoding='utf-8'))
+          if cfg.get('publishing_disabled') is not True:raise SystemExit('publishing_must_remain_disabled')
+          print('verified independent durable 14-slot batch '+plan_id)
+          PY
+      - name: Open run-owned AI gate
+        id: open_gate
+        env:
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
+        run: python cloud_weekly_gate.py on --run-id '${{ github.run_id }}'
+      - name: Verify cloud AI admission
+        env:
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
+        run: python -c "from cloud_control_gate import admit;admit(ai=True,autonomous=True)"
+      - name: Set explicit Luna reasoning effort
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from content_os import dump
+          path=Path('runtime/live_ai/ai_config.json');config=json.loads(path.read_text(encoding='utf-8'))
+          config.setdefault('reasoning_effort',{}).update(fast='medium',main='medium',reasoning='medium')
+          path.write_text(dump(config),encoding='utf-8')
+          PY
+      - name: Produce only this new batch
+        env:
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
+          PLAN_ID: ${{ steps.batch.outputs.plan_id }}
+        run: python weekly_automation.py run --root runtime --manual-run --plan-id "$PLAN_ID"
+      - name: Persist final batch state
+        if: always() && steps.authorize.outcome == 'success'
+        run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
+      - name: Close run-owned AI gate
+        if: always() && steps.open_gate.outcome == 'success'
+        run: python cloud_weekly_gate.py off --run-id '${{ github.run_id }}'

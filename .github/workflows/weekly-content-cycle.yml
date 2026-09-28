@@ -93,7 +93,9 @@ jobs:
           from pathlib import Path
           db=sqlite3.connect('runtime/live_ai/content.sqlite')
           db.row_factory=sqlite3.Row
-          plan=db.execute("SELECT id FROM weekly_plans WHERE state IN ('producing','recoverable') ORDER BY week_start DESC LIMIT 1").fetchone()
+          table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_weekly_batches'").fetchone()
+          exclude='AND id NOT IN (SELECT plan_id FROM manual_weekly_batches)' if table else ''
+          plan=db.execute("SELECT id FROM weekly_plans WHERE state IN ('producing','recoverable') "+exclude+" ORDER BY week_start DESC LIMIT 1").fetchone()
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:out.write('plan_id='+ (plan['id'] if plan else '')+'\n')
           PY
       - name: Supply inventory and create/reuse weekly checkpoint
@@ -111,7 +113,9 @@ jobs:
           from zoneinfo import ZoneInfo
           db=sqlite3.connect('runtime/live_ai/content.sqlite')
           db.row_factory=sqlite3.Row
-          active=db.execute("SELECT id FROM weekly_plans WHERE state IN ('producing','recoverable') ORDER BY week_start DESC LIMIT 1").fetchone()
+          table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_weekly_batches'").fetchone()
+          exclude='AND id NOT IN (SELECT plan_id FROM manual_weekly_batches)' if table else ''
+          active=db.execute("SELECT id FROM weekly_plans WHERE state IN ('producing','recoverable') "+exclude+" ORDER BY week_start DESC LIMIT 1").fetchone()
           production_day=datetime.now(timezone.utc).astimezone(ZoneInfo('Asia/Shanghai')).weekday() in (4,5,6)
           manual=os.environ.get('MEIHUA_MANUAL_RUN_ENABLED')=='true'
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:

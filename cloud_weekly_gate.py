@@ -20,7 +20,7 @@ def sync_durable_gate(root,enabled):
 def update(action,run_id,root='runtime',owner_request_id=None):
     item=api(f'contents/control-plane.json?ref={BRANCH}');state=json.loads(base64.b64decode(item['content']))
     pending=state.get('pending_owner_operation') or {}
-    owner_request=bool(owner_request_id and pending.get('request_id')==owner_request_id and pending.get('actor') and pending.get('kind') in ('manual_weekly','recover_weekly'))
+    owner_request=bool(owner_request_id and pending.get('request_id')==owner_request_id and pending.get('actor') and pending.get('kind') in ('manual_weekly','manual_new_batch','recover_weekly'))
     gate=state.get('weekly_gate')
     if action=='on':
         if state.get('publishing_disabled') is not True or state.get('paused') or (state.get('autonomous_operation') is not True and not owner_request):raise RuntimeError('weekly_gate_refused')

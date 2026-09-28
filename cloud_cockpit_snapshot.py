@@ -1,6 +1,6 @@
 """Read existing private state and reuse Control Center projection, without running business tasks."""
 import copy,json,subprocess,tempfile,base64,os,re
-from datetime import datetime,timezone
+from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from control_center import projection
 REPO='wangyinzu/meihua-content-os'
@@ -67,6 +67,8 @@ def decoded(value):
 
 def content_library(raw,projects):
  tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
+ plans={row['id']:row for row in tables.get('weekly_plans',[])}
+ manual={row['plan_id'] for row in tables.get('manual_weekly_batches',[])}
  revisions={}
  jobs={}
  for row in tables.get('publish_jobs',[]):
@@ -86,6 +88,8 @@ def content_library(raw,projects):
  completed=('production_complete','rights_pending','needs_approval','ready_to_publish')
  for slot in tables.get('weekly_slots',[]):
   if slot['status'] not in completed:continue
+  plan=plans.get(slot['plan_id'],{});start=plan.get('week_start')
+  end=(date.fromisoformat(start)+timedelta(days=6)).isoformat() if start else None
   drafts={};review_statuses={};publish_statuses={};visuals={}
   for platform in ('douyin','xiaohongshu'):
    key=(slot.get('content_id'),platform);data=revisions.get(key)
@@ -112,7 +116,7 @@ def content_library(raw,projects):
    base=visuals.get('douyin') or visuals['xiaohongshu']
    overrides={pl:package for pl,package in visuals.items() if package!=base}
    visual_package={**base,'platform_overrides':overrides}
-  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
+  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'batch_label':'Manual' if slot['plan_id'] in manual else 'Auto Weekly','batch_start':start,'batch_end':end,'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
  return sorted(library,key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
 
 def build():
