@@ -151,6 +151,21 @@ class WeeklyAutomationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'recovery_slots_not_recoverable'):
             run(self.root,self.now,lambda *args,**kwargs:calls.append(args),persist=False,recovery=True,plan_id=plan,slot_numbers=[1])
         self.assertEqual(calls,[])
+    def test_content_recovery_reuses_only_selected_completed_slots(self):
+        plan=create_plan(self.app,self.ids,self.now)
+        self.app.db.execute('UPDATE weekly_plans SET state="production_complete" WHERE id=?',(plan,))
+        self.app.db.execute('UPDATE weekly_slots SET status="production_complete",content_id="MH-existing" WHERE plan_id=?',(plan,))
+        self.app.db.commit();self.app.close();seen=[]
+        def producer(app,pid,now,auto_approve,automated):
+            seen.append((app.content_recovery_mode,app.weekly_slot_context['content_id'],pid,automated))
+            return {'project_id':pid,'content_id':app.weekly_slot_context['content_id'],'status':'production_complete'}
+        result=run(self.root,self.now,producer,persist=False,recovery=True,content_recovery=True,plan_id=plan,slot_numbers=[2,9])
+        self.assertEqual(len(seen),2);self.assertTrue(all(x[0] and x[1]=='MH-existing' and not x[3] for x in seen))
+        self.assertEqual((result['plan_id'],result['state'],result['completed'],result['failed']),(plan,'production_complete',14,0))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],1)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots WHERE plan_id=? AND content_id="MH-existing" AND status="production_complete"',(plan,)).fetchone()[0],14)
     def test_manual_weekly_run_uses_manual_scope_without_changing_slot_selection(self):
         plan=create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
         def producer(app,pid,now,auto_approve,automated):

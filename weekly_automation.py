@@ -160,8 +160,9 @@ def notify_projection():
     subprocess.run(['gh','workflow','run','control-center-projection.yml','--ref','main'],
                    capture_output=True,text=True,timeout=30,check=False)
 
-def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None,manual_run=False):
+def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None,manual_run=False,content_recovery=False):
     if recovery and manual_run:raise ValueError('recovery_and_manual_run_are_mutually_exclusive')
+    if content_recovery and not recovery:raise ValueError('content_recovery_requires_existing_plan_recovery_mode')
     if recovery or manual_run:
         explicit=(os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('MEIHUA_MANUAL_RUN_ENABLED')=='true') or (os.environ.get('GITHUB_EVENT_NAME')=='repository_dispatch' and bool(os.environ.get('MEIHUA_OWNER_REQUEST_ID')))
         if os.environ.get('GITHUB_ACTIONS')=='true' and not explicit:
@@ -172,21 +173,26 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
         ai_schema(app);schema(app);app.ai_run_id=os.environ.get('GITHUB_RUN_ID') or f'weekly-{uuid.uuid4().hex}'
         app.weekly_ai_calls_at_start=app.db.execute('SELECT COUNT(*) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,app.ai_run_id)).fetchone()[0]
         app.weekly_ai_tokens_at_start=app.db.execute('SELECT COALESCE(SUM(COALESCE(total_tokens,input_tokens+output_tokens,reserved_tokens)),0) FROM ai_calls WHERE environment=? AND run_id=?',(app.environment,app.ai_run_id)).fetchone()[0];plan=active(app)
+        if content_recovery:
+            plan=app.db.execute('SELECT * FROM weekly_plans WHERE id=? AND state IN ("recoverable","production_complete")',(plan_id,)).fetchone()
+            if not plan:raise ValueError('content_recovery_checkpoint_mismatch')
         if not plan:return {'state':'no_active_plan'}
         if recovery:
-            if plan['id']!=plan_id or plan['state']!='recoverable':raise ValueError('recovery_checkpoint_mismatch')
+            if not content_recovery and (plan['id']!=plan_id or plan['state']!='recoverable'):raise ValueError('recovery_checkpoint_mismatch')
             if not slot_numbers or len(slot_numbers)!=len(set(slot_numbers)) or any(type(n) is not int or n<1 or n>14 for n in slot_numbers):raise ValueError('invalid_recovery_slots')
             slots=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall()
             selected={n-1 for n in slot_numbers}
             by_ordinal={s['ordinal']:s for s in slots}
-            if len(slots)!=14 or not selected.issubset(by_ordinal) or any(by_ordinal[n]['status']!='recoverable' for n in selected):
+            allowed=('recoverable',*TERMINAL) if content_recovery else ('recoverable',)
+            if len(slots)!=14 or not selected.issubset(by_ordinal) or any(by_ordinal[n]['status'] not in allowed or (content_recovery and not by_ordinal[n]['content_id']) for n in selected):
                 raise ValueError('recovery_slots_not_recoverable')
         else:slots=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall()
         results=[]
         for slot in slots:
             if recovery and slot['ordinal'] not in selected:continue
-            if slot['status'] in TERMINAL:continue
-            app.weekly_slot_context={'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id']}
+            if slot['status'] in TERMINAL and not content_recovery:continue
+            app.weekly_slot_context={'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':slot['content_id']}
+            app.content_recovery_mode=content_recovery
             if os.environ.get('GITHUB_ACTIONS')=='true':
                 try:
                     from cloud_control_gate import admit
@@ -212,7 +218,8 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
                 failure={'stage':progress.get('stage','production_result'),'exception_type':'RecoverableResult',
                          'message':failure_message(r.get('reason') or 'recoverable_result'),'last_successful_stage':progress.get('last_successful_stage')}
             with app.db:
-                app.db.execute('UPDATE weekly_slots SET content_id=?,status=? WHERE plan_id=? AND day=? AND role=?',(r.get('content_id'),status,plan['id'],slot['day'],slot['role']))
+                content_id=r.get('content_id') or slot['content_id']
+                app.db.execute('UPDATE weekly_slots SET content_id=?,status=? WHERE plan_id=? AND day=? AND role=?',(content_id,status,plan['id'],slot['day'],slot['role']))
                 if failure:
                     app.db.execute('''INSERT INTO weekly_slot_failures VALUES(?,?,?,?,?,?,?,?,?)
                         ON CONFLICT(plan_id,day,role) DO UPDATE SET project_id=excluded.project_id,stage=excluded.stage,
@@ -221,7 +228,7 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
                         (plan['id'],slot['day'],slot['role'],slot['project_id'],failure['stage'],failure['exception_type'],failure['message'],failure['last_successful_stage'],utcnow()))
                 else:app.db.execute('DELETE FROM weekly_slot_failures WHERE plan_id=? AND day=? AND role=?',(plan['id'],slot['day'],slot['role']))
                 state,done,failed=refresh(app,plan['id'],r.get('reason'))
-                app.event('weekly_slot_updated',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':r.get('content_id'),'status':status,'failure':failure})
+                app.event('weekly_slot_updated',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':content_id,'status':status,'failure':failure,'content_recovery':content_recovery})
             results.append(r)
             if persist:
                 GitHubBranchStore().save(export_state(root));notify_projection()
@@ -247,7 +254,7 @@ def execute(root,force=False,manual_run=False):
     GitHubBranchStore().save(export_state(root));return result
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');a=p.parse_args()
     numbers=[int(x) for x in a.slot_numbers.split(',')] if a.slot_numbers else None
-    result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
+    result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run,content_recovery=a.content_recovery) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
     print(json.dumps(result,ensure_ascii=False))

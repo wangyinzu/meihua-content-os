@@ -1,5 +1,5 @@
 """Resumable production of the six qualified nine-image projects; never publishes."""
-import json,os,shutil
+import json,os,re,shutil
 from pathlib import Path
 from datetime import datetime,timezone
 from urllib.parse import urlparse
@@ -118,7 +118,15 @@ def retain_nine_visual_assets(candidate,observations):
     if len(assets)<9:raise AIUnavailable('visual_qualified_assets_below_nine')
     return dict(candidate,assets=assets)
 
+def shared_visual_package(platforms):
+    base=platforms['douyin'];package={'asset_ids':list(base['asset_ids']),'image_order':list(base['asset_ids']),'cover_asset':base['cover_asset']}
+    overrides={pl:{'asset_ids':list(d['asset_ids']),'image_order':list(d['asset_ids']),'cover_asset':d['cover_asset']}
+               for pl,d in platforms.items() if d['asset_ids']!=base['asset_ids'] or d['cover_asset']!=base['cover_asset']}
+    return {**package,'platform_overrides':overrides}
+
 def produce(app,pid,now,auto_approve=True,automated=False):
+    if getattr(app,'content_recovery_mode',False):
+        return recover_content(app,pid,now)
     progress={'stage':'asset_restore','last_successful_stage':None};app.production_progress=progress
     prepare_existing(app,pid)
     progress.update(stage='content_initialization',last_successful_stage='asset_restore')
@@ -150,11 +158,13 @@ def produce(app,pid,now,auto_approve=True,automated=False):
     progress['last_successful_stage']='visual_asset_admission'
     focused=dict(data,eligible_projects=[candidate],visual_analysis=observations,visually_available_projects=[pid])
     progress['stage']='compose'
-    prompt=preparation_instruction('editor',POLICY+''' Use the sole supplied qualified project. Return selected_project,candidates,rejected,reason (a string),risks (an array),confidence (a JSON number from 0 to 1),visual_analysis,platforms. For each platform, return a flat draft object with title,body,attribution,source_url,asset_ids,cover_asset,fact_ids,platform,rule_version,hashtags. Do not nest these fields under template or replace them with template metadata. Keep attribution,source_url and rule_version exactly as supplied. Keep source titles, URLs, and attribution in their metadata fields; never copy them into title or body. Never mention public-source titles, source pages or production-process language in title/body. Start from a specific visible design feature, avoid generic “这组图片” openings, and vary sentence structure across projects. Select exactly 9 distinct supplied image IDs per platform, with its cover among them; include verified fact IDs and five relevant hashtags. Use only verified facts and visible observations; never imply Meihua participation. Preserve rights_pending as a publication limitation; do not claim publish clearance.''')
+    prompt=preparation_instruction('editor',POLICY+''' Use the sole supplied qualified project. Return selected_project,candidates,rejected,reason (a string),risks (an array),confidence (a JSON number from 0 to 1),visual_analysis,platforms. For each platform, return a flat draft object with title,body,attribution,source_url,asset_ids,cover_asset,fact_ids,platform,rule_version,hashtags. Do not nest these fields under template or replace them with template metadata. Keep attribution,source_url and rule_version exactly as supplied. Keep source titles, URLs, and attribution in their metadata fields; never copy them into title or body. Never mention public-source titles, source pages or production-process language in title/body. Start from a specific visible design feature, avoid generic “这组图片” openings, and vary sentence structure across projects. Select one shared set of exactly 9 distinct image IDs and the same cover/order for both platform variants; include verified fact IDs and five relevant hashtags. Use only verified facts and visible observations; never imply Meihua participation. Preserve rights_pending as a publication limitation; do not claim publish clearance.''')
     result,ids=resume_call(adapter,'editor','main',focused,now,prompt);calls+=ids
     progress['stage']='compose_validation'
     validate_editor(result,focused)
     if result.get('selected_project')!=pid or any(len(x['asset_ids'])!=9 for x in result['platforms'].values()):raise AIUnavailable('invalid_nine_image_draft')
+    if result['platforms']['douyin']['asset_ids']!=result['platforms']['xiaohongshu']['asset_ids'] or result['platforms']['douyin']['cover_asset']!=result['platforms']['xiaohongshu']['cover_asset']:raise AIUnavailable('shared_visual_package_mismatch')
+    result['visual_package']=shared_visual_package(result['platforms'])
     progress['last_successful_stage']='compose_validation'
     selected={x for d in result['platforms'].values() for x in d['asset_ids']};reviews=[]
     for batch_number,batch in enumerate(batches([a for a in candidate['assets'] if a['id'] in selected]),1):
@@ -180,6 +190,110 @@ def produce(app,pid,now,auto_approve=True,automated=False):
     status='production_complete'
     progress['last_successful_stage']='final_review'
     return {'project_id':pid,'content_id':cid,'status':status,'rights_status':{p:app.publish_rights_status(pid,p)['status'] for p in ('douyin','xiaohongshu')},'decision_id':decision,'review':review,'call_ids':calls}
+
+def recover_content(app,pid,now):
+    """Rewrite only invalid existing platform copy; retain slot, assets, order and history."""
+    from ai_decision import copy_opening, save_decision, validate_editor, POLICY
+    from learning import context as learning_context, version_definition
+    from nine_image_ai import REVIEW_INSTRUCTION, blocking_review_issues, combine_reviews, review_payload, resume_call
+    progress=app.production_progress={'stage':'asset_restore','last_successful_stage':None}
+    slot=getattr(app,'weekly_slot_context',{})
+    cid=slot.get('content_id')
+    if not cid:raise AIUnavailable('content_recovery_requires_existing_content_id')
+    prepare_existing(app,pid)
+    progress.update(stage='existing_package_validation',last_successful_stage='asset_restore')
+    existing={pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')}
+    candidate=production_candidate(app,pid,cid)
+    ids={pl:list(d.get('asset_ids',[])) for pl,d in existing.items()}
+    covers={pl:d.get('cover_asset') for pl,d in existing.items()}
+    for pl,d in existing.items():
+        if len(ids[pl])!=9 or len(set(ids[pl]))!=9 or covers[pl] not in ids[pl]:raise AIUnavailable('existing_visual_package_invalid')
+    union=set().union(*(set(x) for x in ids.values()))
+    if not union.issubset({a['id'] for a in candidate['assets']}):raise AIUnavailable('existing_visual_package_not_admitted')
+
+    decisions=[]
+    for row in app.db.execute('SELECT * FROM ai_decisions WHERE environment="production" AND task="daily" ORDER BY at DESC LIMIT 100'):
+        refs=json.loads(row['input_refs']);result=json.loads(row['result'])
+        if result.get('selected_project')==pid and refs.get('project_evidence',{}).get(pid):decisions.append((row,result))
+    prior=next(((row,result) for row,result in decisions
+                if all(result.get('platforms',{}).get(pl)==existing[pl] for pl in existing)),None)
+    if not prior:raise AIUnavailable('existing_visual_analysis_evidence_missing')
+    _,old_result=prior;visual_analysis=old_result.get('visual_analysis') or []
+    if {x.get('asset_id') for x in visual_analysis} != {a['id'] for a in candidate['assets']}:
+        raise AIUnavailable('existing_visual_analysis_coverage_mismatch')
+    review=old_result.get('independent_review') or {}
+    reviewed=set(review.get('reviewed_asset_ids') or [])
+    current_review_pass=(review.get('approved') is True and not blocking_review_issues(review)
+                         and union.issubset(reviewed))
+    internal=re.compile(r'公开来源标题|来源页面标题|来源页面|公开来源页|根据素材|根据图片素材|素材来源页|生产流程',re.I)
+    targets={pl for pl,d in existing.items()
+             if internal.search(d.get('title','')+'\n'+d.get('body',''))
+             or re.match(r'^这组图片',d.get('body','').strip()) or not current_review_pass}
+    if not targets:
+        progress.update(stage='complete',last_successful_stage='existing_package_validation')
+        return {'project_id':pid,'content_id':cid,'status':'production_complete','reused_ai':True,'recomposed_platforms':[],'reviewed_platforms':[]}
+
+    candidate['templates']=existing
+    progress.update(stage='compose',last_successful_stage='existing_package_validation')
+    data_note={
+        'environment':app.environment,'account_bible':app.rows('rules'),'history':app.rows('history'),
+        'eligible_projects':[candidate],'blocked_projects':[],
+        'recent_copy_openings':[copy_opening(json.loads(r['data'])['body']) for r in app.db.execute('SELECT data FROM revisions ORDER BY created_at DESC LIMIT 80') if isinstance(json.loads(r['data']).get('body'),str)],
+        'queue':[dict(r) for r in app.db.execute('SELECT * FROM queue ORDER BY day DESC LIMIT 28')],
+        'snapshots':[],'strategy_weights':app.setting('strategy_weights') or {},
+        'platforms':{pl:{'handle':app.account(pl).get('handle'),'integration':app.adapter(pl).capabilities()['status']} for pl in ('douyin','xiaohongshu')},
+        'data_note':'Existing verified project evidence and visual analysis are reused; image discovery and selection are not rerun.'}
+    for row in app.db.execute('SELECT s.job_id,s.window,s.collected_at,s.quality,s.data FROM snapshots s JOIN publish_jobs j ON j.id=s.job_id WHERE j.environment=? ORDER BY collected_at DESC LIMIT 300',(app.environment,)):
+        item=dict(row);item['data']=json.loads(item['data'])
+        if item['data'].get('source')=='official':data_note['snapshots'].append(item)
+    data_note['long_term_memory']=learning_context(app)
+    data_note['prompt_version']=version_definition(app,'editorial_prompt',{'policy':POLICY,'version':'v1-evidence-memory'})
+    data_note['visual_analysis']=visual_analysis
+    data_note['visually_available_projects']=[pid]
+    fixed={pl:{k:existing[pl][k] for k in ('asset_ids','cover_asset','attribution','source_url','fact_ids','platform','rule_version')}
+           for pl in existing}
+    frozen=', '.join(f'{pl}: asset_ids and cover_asset must exactly remain '+','.join(ids[pl])+'; preserve attribution, source_url, fact_ids, platform and rule_version.' for pl in targets)
+    prompt=preparation_instruction('editor',POLICY+''' Rewrite only the target platform copy variants listed in target_platforms. Return selected_project, candidates, rejected, reason, risks, confidence and both platform draft objects. For any platform not targeted, return its existing draft exactly unchanged. For targeted platforms, rewrite title and body only; do not change image IDs, cover, order, source/attribution metadata, fact IDs, platform, rule version, or hashtags. Use only supplied verified facts and stored visual observations. Do not include source-page titles, source URLs or internal production wording in title/body. Avoid a generic “这组图片” opening and repeated sentence patterns. Do not invent facts. The requested image order and cover are frozen: '''+frozen)
+    app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':cid,'force_regenerate':True}
+    adapter=ResponsesAdapter(app);calls=[]
+    result,call_ids=resume_call(adapter,'editor','main',data_note,now,prompt);calls+=call_ids
+    if result.get('selected_project')!=pid:raise AIUnavailable('content_recovery_project_changed')
+    validation_data=dict(data_note)
+    current_openings={copy_opening(d['body']) for d in existing.values() if isinstance(d.get('body'),str)}
+    validation_data['recent_copy_openings']=[x for x in data_note['recent_copy_openings'] if x not in current_openings]
+    for pl in existing:
+        if pl not in targets:result.setdefault('platforms',{})[pl]=existing[pl]
+        else:
+            draft=result.get('platforms',{}).get(pl,{})
+            for key,value in fixed[pl].items():
+                if draft.get(key)!=value:raise AIUnavailable('content_recovery_visual_or_evidence_changed')
+            if draft.get('hashtags')!=existing[pl].get('hashtags'):raise AIUnavailable('content_recovery_hashtags_changed')
+    validate_editor(result,validation_data)
+    used=set(validation_data['recent_copy_openings'])
+    for pl,draft in result['platforms'].items():
+        opening=copy_opening(draft['body'])
+        if pl in targets and opening and opening in used:raise AIUnavailable('repeated_copy_opening')
+        if opening:used.add(opening)
+    for pl in targets:
+        body=result['platforms'][pl]['body']
+        if internal.search(result['platforms'][pl]['title']+'\n'+body) or re.match(r'^这组图片',body.strip()):raise AIUnavailable('final_copy_internal_language')
+    progress.update(stage='review',last_successful_stage='compose')
+    review_assets=[a for a in candidate['assets'] if a['id'] in union]
+    review_images=visuals(app,dict(candidate,assets=review_assets),10)
+    review_result,review_ids=resume_call(adapter,'review','main',review_payload(result,review_assets),now,REVIEW_INSTRUCTION,review_images,critical=True);calls+=review_ids
+    result['independent_review']=combine_reviews([review_result],union)
+    progress.update(stage='decision_persistence',last_successful_stage='review')
+    result['visual_package']=shared_visual_package(result['platforms'])
+    decision_id=save_decision(app,'daily',data_note,result,calls,now)
+    project=next(p for p in app.rows('projects') if p['id']==pid);project['data']['template']=result['platforms']
+    with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),pid))
+    for pl in targets:app.add_revision(cid,pl,result['platforms'][pl])
+    progress.update(stage='final_review',last_successful_stage='decision_persistence')
+    final_review={pl:app.review(cid,pl) for pl in ('douyin','xiaohongshu')}
+    progress.update(stage='complete',last_successful_stage='final_review')
+    return {'project_id':pid,'content_id':cid,'status':'production_complete','decision_id':decision_id,
+            'review':final_review,'call_ids':calls,'recomposed_platforms':sorted(targets),
+            'reviewed_platforms':['douyin','xiaohongshu'],'rights_status':{pl:app.publish_rights_status(pid,pl)['status'] for pl in ('douyin','xiaohongshu')}}
 
 def execute(root):
     if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_25')!='1':raise ValueError('production_budget_authorization_required')

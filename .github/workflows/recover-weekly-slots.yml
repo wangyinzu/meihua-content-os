@@ -7,12 +7,17 @@ on:
         required: true
         default: false
         type: boolean
+      content_recovery_enabled:
+        description: Repair drafts in existing slots without rerunning selection
+        required: true
+        default: false
+        type: boolean
       plan_id:
-        description: Existing recoverable Weekly plan ID
+        description: Existing Weekly plan ID
         required: true
         type: string
       slot_numbers:
-        description: Comma-separated slot numbers of existing recoverable slots (1-14)
+        description: Comma-separated existing slot ordinals (1-14)
         required: true
         type: string
       request_id:
@@ -29,7 +34,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   recover-slots:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.recovery_enabled == true || github.event_name == 'repository_dispatch' && github.event.action == 'content_os_manual_recovery') && github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && (inputs.recovery_enabled == true || inputs.content_recovery_enabled == true) || github.event_name == 'repository_dispatch' && github.event.action == 'content_os_manual_recovery') && github.event.repository.private && vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && vars.CONTENT_OS_PAUSED != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -57,6 +62,7 @@ jobs:
           RECOVERY_REQUEST_ID: ${{ inputs.request_id }}
           RECOVERY_PLAN_ID: ${{ inputs.plan_id }}
           RECOVERY_SLOT_NUMBERS: ${{ inputs.slot_numbers }}
+          CONTENT_RECOVERY_ENABLED: ${{ inputs.content_recovery_enabled }}
           GITHUB_EVENT_JSON: ${{ toJSON(github.event) }}
         run: |
           git fetch origin control-center-pages --depth=1
@@ -97,6 +103,7 @@ jobs:
         env:
           RECOVERY_PLAN_ID: ${{ steps.authorize.outputs.plan_id }}
           RECOVERY_SLOT_NUMBERS: ${{ steps.authorize.outputs.slot_numbers }}
+          CONTENT_RECOVERY_ENABLED: ${{ inputs.content_recovery_enabled }}
         run: |
           python - <<'PY'
           import json,os,sqlite3
@@ -118,15 +125,19 @@ jobs:
               raise SystemExit('recovery_token_budget_v2_required')
           db=sqlite3.connect('runtime/live_ai/content.sqlite');db.row_factory=sqlite3.Row
           plan=db.execute('SELECT id,state FROM weekly_plans WHERE id=?',(plan_id,)).fetchone()
-          slots=db.execute('SELECT ordinal,status FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan_id,)).fetchall();db.close()
-          if not plan or plan['state']!='recoverable' or len(slots)!=14:
+          slots=db.execute('SELECT ordinal,status,content_id FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan_id,)).fetchall();db.close()
+          content_recovery=os.environ.get('CONTENT_RECOVERY_ENABLED','').lower()=='true'
+          plan_states=('recoverable','production_complete') if content_recovery else ('recoverable',)
+          if not plan or plan['state'] not in plan_states or len(slots)!=14:
               raise SystemExit('recovery_checkpoint_not_found_or_not_recoverable')
           by_ordinal={row['ordinal']:row['status'] for row in slots}
-          if not set(selected).issubset(by_ordinal) or any(by_ordinal[n]!='recoverable' for n in selected):
-              raise SystemExit('selected_slots_must_be_existing_recoverable_slots')
+          allowed={'recoverable','needs_approval','ready_to_publish','rights_pending','production_complete'} if content_recovery else {'recoverable'}
+          content_ids={row['ordinal']:row['content_id'] for row in slots}
+          if not set(selected).issubset(by_ordinal) or any(by_ordinal[n] not in allowed or (content_recovery and not content_ids[n]) for n in selected):
+              raise SystemExit('selected_slots_must_be_existing_recoverable_or_content_repair_slots')
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:
               out.write('numbers='+','.join(map(str,numbers))+'\n')
-          print(f'validated plan={plan_id} selected_recoverable_slots={len(selected)} token_budget_version=2')
+          print(f'validated plan={plan_id} selected_slots={len(selected)} content_recovery={content_recovery} token_budget_version=2')
           PY
       - name: Persist verified checkpoint and migration
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
@@ -156,7 +167,11 @@ jobs:
           RECOVERY_PLAN_ID: ${{ steps.authorize.outputs.plan_id }}
           RECOVERY_SLOT_NUMBERS: ${{ steps.validate.outputs.numbers }}
           MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
-        run: python weekly_automation.py run --root runtime --recovery --plan-id "$RECOVERY_PLAN_ID" --slot-numbers "$RECOVERY_SLOT_NUMBERS"
+          CONTENT_RECOVERY_ENABLED: ${{ inputs.content_recovery_enabled }}
+        run: |
+          args=()
+          if [ "$CONTENT_RECOVERY_ENABLED" = "true" ]; then args+=(--content-recovery); fi
+          python weekly_automation.py run --root runtime --recovery "${args[@]}" --plan-id "$RECOVERY_PLAN_ID" --slot-numbers "$RECOVERY_SLOT_NUMBERS"
       - name: Persist final checkpoint
         if: always()
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"

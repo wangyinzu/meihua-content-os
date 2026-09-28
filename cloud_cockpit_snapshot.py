@@ -68,9 +68,6 @@ def decoded(value):
 def content_library(raw,projects):
  tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
  revisions={}
- review_rows={}
- for row in tables.get('reviews',[]):
-  review_rows[(row['content_id'],row['platform'],row['version'])]=decoded(row['data'])
  jobs={}
  for row in tables.get('publish_jobs',[]):
   jobs.setdefault((row['content_id'],row['platform']),[]).append({k:row.get(k) for k in ('id','state','published_at','permalink','external_id')})
@@ -89,19 +86,33 @@ def content_library(raw,projects):
  completed=('production_complete','rights_pending','needs_approval','ready_to_publish')
  for slot in tables.get('weekly_slots',[]):
   if slot['status'] not in completed:continue
-  drafts={};review_statuses={};publish_statuses={}
+  drafts={};review_statuses={};publish_statuses={};visuals={}
   for platform in ('douyin','xiaohongshu'):
    key=(slot.get('content_id'),platform);data=revisions.get(key)
-   if data and isinstance(data.get('title'),str) and isinstance(data.get('body'),str) and len(data.get('asset_ids',[]))>=9 and data.get('cover_asset') in data.get('asset_ids',[]):
-    version=next((r['version'] for r in sorted(tables.get('revisions',[]),key=lambda r:r['created_at'],reverse=True) if (r['content_id'],r['platform'])==key),None)
-    review=review_rows.get((key[0],platform,version),{})
-    independent_pass=(review.get('internal_production_status')=='complete' and not review.get('hard_blocks')
-                      and review.get('image_check',{}).get('status')=='sufficient_for_semantic_review')
-    review_statuses[platform]={'status':'passed' if independent_pass else 'failed' if review.get('hard_blocks') else 'missing','version':version}
-    publish_statuses[platform]=jobs.get(key,[])
-    if re.search(r'公开来源标题|来源页面标题|来源页面|公开来源页|根据素材|根据图片素材|素材来源页|生产流程',data['title']+'\n'+data['body'],re.I) or re.match(r'^这组图片',data['body'].strip()):continue
-    drafts[platform]={k:data[k] for k in ('title','body','hashtags','asset_ids','cover_asset') if k in data}
-  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
+   if not data:continue
+   version=next((r['version'] for r in sorted(tables.get('revisions',[]),key=lambda r:r['created_at'],reverse=True) if (r['content_id'],r['platform'])==key),None)
+   ids=data.get('asset_ids',[])
+   if isinstance(ids,list) and len(ids)>=9 and len(ids)==len(set(ids)) and data.get('cover_asset') in ids:
+    visuals[platform]={'asset_ids':ids,'image_order':ids,'cover_asset':data.get('cover_asset')}
+   if not isinstance(data.get('title'),str) or not isinstance(data.get('body'),str):continue
+   decision=decisions.get(slot.get('project_id')) or {}
+   result_review=decision.get('review') or {}
+   decision_matches=decision.get('platforms',{}).get(platform)==data
+   reviewed=set(result_review.get('reviewed_asset_ids') or [])
+   issues=result_review.get('issues') or []
+   blocking=any(isinstance(i,dict) and i.get('category') in ('image_text_mismatch','content_quality') for i in issues)
+   passed=decision_matches and result_review.get('approved') is True and not blocking and set(ids).issubset(reviewed)
+   failed=decision_matches and blocking
+   review_statuses[platform]={'status':'passed' if passed else 'failed' if failed else 'missing','version':version,'review_source':'independent_review'}
+   publish_statuses[platform]=jobs.get(key,[])
+   if re.search(r'公开来源标题|来源页面标题|来源页面|公开来源页|根据素材|根据图片素材|素材来源页|生产流程',data['title']+'\n'+data['body'],re.I) or re.match(r'^这组图片',data['body'].strip()):continue
+   drafts[platform]={k:data[k] for k in ('title','body','hashtags') if k in data}
+  visual_package=None
+  if visuals:
+   base=visuals.get('douyin') or visuals['xiaohongshu']
+   overrides={pl:package for pl,package in visuals.items() if package!=base}
+   visual_package={**base,'platform_overrides':overrides}
+  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
  return sorted(library,key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
 
 def build():
