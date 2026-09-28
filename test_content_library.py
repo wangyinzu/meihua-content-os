@@ -14,14 +14,17 @@ class ContentLibraryTests(unittest.TestCase):
                              {'content_id':'no-final','platform':'douyin','version':1,'created_at':'3','data':json.dumps({'title':'metadata only'})},
                              {'content_id':'internal-copy','platform':'douyin','version':1,'created_at':'4','data':json.dumps({**draft,'body':'公开来源页面标题：内部来源'})}],
                 'reviews':[{'content_id':'content-a','platform':'douyin','version':1,'data':json.dumps({'internal_production_status':'complete','image_check':{'status':'sufficient_for_semantic_review'},'hard_blocks':[]})}],
-                'publish_jobs':[{'id':8,'content_id':'content-a','platform':'douyin','state':'published','published_at':'2026-09-29T01:00:00Z','permalink':'https://douyin.com/x','external_id':None}]}
+                'publish_jobs':[{'id':8,'content_id':'content-a','platform':'douyin','state':'published','published_at':'2026-09-29T01:00:00Z','permalink':'https://douyin.com/x','external_id':None}],
+                'ai_decisions':[{'environment':'production','at':'2026-09-28T10:00:00Z','input_refs':json.dumps({'project_evidence':{'p':'hash'}}),
+                    'result':json.dumps({'platforms':{'douyin':draft},'independent_review':{'approved':True,'issues':[],'reviewed_asset_ids':draft['asset_ids']}})}]}
         projects=[{'id':'p','name':'A long project name'}]
         rows=content_library({'state':{'live_ai':{'tables':[{'name':k,'rows':v} for k,v in tables.items()]}}},projects)
         self.assertEqual([r['content_id'] for r in rows],['content-a','content-b','no-final','internal-copy'])
         self.assertEqual(rows[0]['reviews']['douyin']['status'],'passed')
         self.assertEqual(rows[0]['publish']['douyin'][0]['state'],'published')
         self.assertEqual(rows[1]['project_name'],'A long project name')
-        self.assertEqual(rows[1]['drafts']['douyin']['asset_ids'],draft['asset_ids'])
+        self.assertEqual(rows[1]['visual_package']['asset_ids'],draft['asset_ids'])
+        self.assertNotIn('asset_ids',rows[1]['drafts']['douyin'])
         self.assertEqual(rows[2]['drafts'],{})
         self.assertEqual(rows[3]['drafts'],{})
 

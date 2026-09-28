@@ -40,9 +40,9 @@ def sync(app):
             h=json.loads(history[0])
             if h.get('source')!=app.environment:continue
             if app.environment=='production' and (job['permalink'].startswith('mock:') or h.get('asset_type')=='mock_diagram'):continue
-            rev=app.db.execute('SELECT data FROM revisions WHERE content_id=? AND platform=? AND version=?',(job['content_id'],job['platform'],job['version'])).fetchone()
+            rev=app.db.execute('SELECT 1 FROM revisions WHERE content_id=? AND platform=? AND version=?',(job['content_id'],job['platform'],job['version'])).fetchone()
             if not rev:continue
-            draft=json.loads(rev[0]);project=projects.get(h.get('project_id'),{})
+            draft=app.latest(job['content_id'],job['platform'])['data'];project=projects.get(h.get('project_id'),{})
             if app.environment=='production' and (project.get('test_only') or any(assets.get(a,{}).get('origin')=='generated_test_fixture' for a in draft.get('asset_ids',[]))):continue
             record={k:project.get(k) for k in DIMENSIONS}
             record.update(id=str(job['id']),content_id=job['content_id'],external_id=job['external_id'],

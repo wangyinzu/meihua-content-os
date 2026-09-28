@@ -74,6 +74,9 @@ def prepare_existing(app,pid):
             app.db.execute('UPDATE assets SET data=? WHERE id=?',(dump(a['data']),a['id']))
     return accepted
 
+def copy_variants(platforms):
+    return {pl:{k:d[k] for k in ('title','body','hashtags') if k in d} for pl,d in platforms.items()}
+
 def initialize_production_content(app,pid):
     slot=getattr(app,'weekly_slot_context',None) or {}
     content_id=('MH-'+pid.upper()+'-'+digest(
@@ -87,7 +90,7 @@ def initialize_production_content(app,pid):
         except ValueError:
             template=(project.get('template') or {}).get(platform)
             if not template:raise AIUnavailable('production_template_missing')
-            app.add_revision(cid,platform,template)
+            app.add_revision(cid,platform,copy_variants({platform:template})[platform])
             app.latest(cid,platform)
     return cid
 
@@ -120,8 +123,8 @@ def retain_nine_visual_assets(candidate,observations):
 
 def shared_visual_package(platforms):
     base=platforms['douyin'];package={'asset_ids':list(base['asset_ids']),'image_order':list(base['asset_ids']),'cover_asset':base['cover_asset']}
-    overrides={pl:{'asset_ids':list(d['asset_ids']),'image_order':list(d['asset_ids']),'cover_asset':d['cover_asset']}
-               for pl,d in platforms.items() if d['asset_ids']!=base['asset_ids'] or d['cover_asset']!=base['cover_asset']}
+    overrides={pl:{'asset_ids':list(d['asset_ids']),'image_order':list(d.get('image_order') or d['asset_ids']),'cover_asset':d['cover_asset']}
+               for pl,d in platforms.items() if d.get('platform_visual_override') and d['asset_ids'] and d['cover_asset']}
     return {**package,'platform_overrides':overrides}
 
 def produce(app,pid,now,auto_approve=True,automated=False):
@@ -180,7 +183,7 @@ def produce(app,pid,now,auto_approve=True,automated=False):
     decision=save_decision(app,'daily',focused,result,calls,now)
     progress['last_successful_stage']='decision_persistence'
     progress['stage']='content_revision_persistence'
-    project=next(p for p in app.rows('projects') if p['id']==pid);project['data']['template']=result['platforms']
+    project=next(p for p in app.rows('projects') if p['id']==pid);project['data']['template']=copy_variants(result['platforms'])
     with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),pid))
     for platform,draft in result['platforms'].items():app.add_revision(cid,platform,draft)
     progress.update(stage='final_review',last_successful_stage='content_revision_persistence')
@@ -305,7 +308,7 @@ def recover_content(app,pid,now):
     progress.update(stage='decision_persistence',last_successful_stage='review')
     result['visual_package']=shared_visual_package(result['platforms'])
     decision_id=save_decision(app,'daily',data_note,result,calls,now)
-    project=next(p for p in app.rows('projects') if p['id']==pid);project['data']['template']=result['platforms']
+    project=next(p for p in app.rows('projects') if p['id']==pid);project['data']['template']=copy_variants(result['platforms'])
     with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),pid))
     for pl in targets:app.add_revision(cid,pl,result['platforms'][pl])
     progress.update(stage='final_review',last_successful_stage='decision_persistence')

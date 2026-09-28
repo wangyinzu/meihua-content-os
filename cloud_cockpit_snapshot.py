@@ -69,12 +69,17 @@ def content_library(raw,projects):
  tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
  plans={row['id']:row for row in tables.get('weekly_plans',[])}
  manual={row['plan_id'] for row in tables.get('manual_weekly_batches',[])}
+ shared_visuals={row['content_id']:decoded(row['data']) for row in tables.get('content_visual_packages',[])}
  revisions={}
  jobs={}
  for row in tables.get('publish_jobs',[]):
   jobs.setdefault((row['content_id'],row['platform']),[]).append({k:row.get(k) for k in ('id','state','published_at','permalink','external_id')})
  for row in sorted(tables.get('revisions',[]),key=lambda r:r['created_at']):
-  revisions[(row['content_id'],row['platform'])]=decoded(row['data'])
+  data=decoded(row['data']);package=shared_visuals.get(row['content_id'])
+  if package:
+   visual=package.get('platform_overrides',{}).get(row['platform'],package)
+   data.update({k:visual[k] for k in ('asset_ids','cover_asset') if k in visual})
+  revisions[(row['content_id'],row['platform'])]=data
  decisions={}
  for row in tables.get('ai_decisions',[]):
   if row.get('environment')!='production':continue
@@ -90,11 +95,12 @@ def content_library(raw,projects):
   if slot['status'] not in completed:continue
   plan=plans.get(slot['plan_id'],{});start=plan.get('week_start')
   end=(date.fromisoformat(start)+timedelta(days=6)).isoformat() if start else None
-  drafts={};review_statuses={};publish_statuses={};visuals={}
+  drafts={};review_statuses={};publish_statuses={};visuals={};revision_data={}
   for platform in ('douyin','xiaohongshu'):
    key=(slot.get('content_id'),platform);data=revisions.get(key)
    if not data:continue
-   version=next((r['version'] for r in sorted(tables.get('revisions',[]),key=lambda r:r['created_at'],reverse=True) if (r['content_id'],r['platform'])==key),None)
+   revision_data[platform]=data
+   version=next((r.get('version') for r in sorted(tables.get('revisions',[]),key=lambda r:r['created_at'],reverse=True) if (r['content_id'],r['platform'])==key),None)
    ids=data.get('asset_ids',[])
    if isinstance(ids,list) and len(ids)>=9 and len(ids)==len(set(ids)) and data.get('cover_asset') in ids:
     visuals[platform]={'asset_ids':ids,'image_order':ids,'cover_asset':data.get('cover_asset')}
@@ -111,10 +117,17 @@ def content_library(raw,projects):
    publish_statuses[platform]=jobs.get(key,[])
    if re.search(r'公开来源标题|来源页面标题|来源页面|公开来源页|根据素材|根据图片素材|素材来源页|生产流程',data['title']+'\n'+data['body'],re.I) or re.match(r'^这组图片',data['body'].strip()):continue
    drafts[platform]={k:data[k] for k in ('title','body','hashtags') if k in data}
-  visual_package=None
-  if visuals:
+  visual_package=shared_visuals.get(slot.get('content_id'))
+  if not visual_package and visuals:
    base=visuals.get('douyin') or visuals['xiaohongshu']
-   overrides={pl:package for pl,package in visuals.items() if package!=base}
+   overrides={}
+   for pl,data in revision_data.items():
+    override=data.get('platform_visual_override')
+    if override is True and pl in visuals:
+     overrides[pl]=visuals[pl]
+    elif isinstance(override,dict) and override.get('asset_ids') and override.get('cover_asset'):
+     overrides[pl]={k:override[k] for k in ('asset_ids','image_order','cover_asset') if k in override}
+     overrides[pl].setdefault('image_order',overrides[pl]['asset_ids'])
    visual_package={**base,'platform_overrides':overrides}
   library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'batch_label':'Manual' if slot['plan_id'] in manual else 'Auto Weekly','batch_start':start,'batch_end':end,'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
  return sorted(library,key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))

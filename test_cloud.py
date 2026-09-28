@@ -99,11 +99,13 @@ class CloudTests(unittest.TestCase):
     def test_content_library_uses_final_revisions_and_matching_independent_review(self):
         from cloud_cockpit_snapshot import content_library
         def slot(cid):return {'plan_id':'week-2026-09-28','content_id':cid,'day':'2026-09-28','role':'primary','status':'production_complete','project_id':'p1'}
-        def revision(cid,body):return {'content_id':cid,'platform':'douyin','created_at':'2026-09-27T10:00:00Z','data':json.dumps({'title':'Final','body':body,'hashtags':['#space'],'asset_ids':['a1','a2','a3','a4','a5','a6','a7','a8','a9'],'cover_asset':'a1','source_url':'https://example.test'})}
-        draft={'title':'Final','body':'Reviewed body','asset_ids':['a1','a2','a3','a4','a5','a6','a7','a8','a9']}
-        raw={'state':{'live_ai':{'tables':[{'name':'weekly_slots','rows':[slot('c1'),slot('c2')]},{'name':'revisions','rows':[revision('c1','Reviewed body'),revision('c2','Changed body')]},{'name':'ai_decisions','rows':[{'environment':'production','at':'2026-09-27T10:01:00Z','input_refs':json.dumps({'project_evidence':{'p1':'hash'}}),'result':json.dumps({'independent_review':{'approved':True},'platforms':{'douyin':draft}})}]}]}}}
+        ids=['a1','a2','a3','a4','a5','a6','a7','a8','a9']
+        def revision(cid,body):return {'content_id':cid,'platform':'douyin','version':1,'created_at':'2026-09-27T10:00:00Z','data':json.dumps({'title':'Final','body':body,'hashtags':['#space'],'asset_ids':ids,'cover_asset':'a1','source_url':'https://example.test'})}
+        draft={'title':'Final','body':'Reviewed body','hashtags':['#space'],'asset_ids':ids,'cover_asset':'a1','source_url':'https://example.test'}
+        decision={'environment':'production','at':'2026-09-27T10:01:00Z','input_refs':json.dumps({'project_evidence':{'p1':'hash'}}),'result':json.dumps({'independent_review':{'approved':True,'reviewed_asset_ids':ids,'issues':[]},'platforms':{'douyin':draft}})}
+        raw={'state':{'live_ai':{'tables':[{'name':'weekly_slots','rows':[slot('c1'),slot('c2')]},{'name':'revisions','rows':[revision('c1','Reviewed body'),revision('c2','Changed body')]},{'name':'ai_decisions','rows':[decision]}]}}}
         result=content_library(raw,[{'id':'p1','name':'Project One'}])
-        self.assertEqual([x['independent_review']['status'] for x in result],['passed','unmatched'])
+        self.assertEqual([x['reviews']['douyin']['status'] for x in result],['passed','missing'])
         self.assertEqual(result[0]['drafts']['douyin']['body'],'Reviewed body')
         self.assertNotIn('source_url',result[0]['drafts']['douyin'])
     def test_checkpoint_rejects_tampered_file(self):

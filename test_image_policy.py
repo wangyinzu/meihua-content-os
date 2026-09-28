@@ -44,12 +44,12 @@ class NineImageTests(unittest.TestCase):
         rows[1]['project_id']='other';rows[2]['data']['path']='media/missing.png'
         self.assertEqual({x['reason'] for x in assess(self.app,rows,'mock-01')['rejected']},{'low_quality','wrong_project','missing_image'})
     def test_planner_skips_insufficient_candidate(self):
-        d=self.app.latest(self.cid,'douyin')['data'];d['asset_ids']=d['asset_ids'][:8];self.app.add_revision(self.cid,'douyin',d)
+        d=self.app.latest(self.cid,'douyin')['data'];d['asset_ids']=d['asset_ids'][:8];d['image_order']=d['asset_ids'];self.app.add_revision(self.cid,'douyin',d|{'platform_visual_override':True})
         self.app.plan();ids={r[0] for r in self.app.db.execute('SELECT content_id FROM queue')}
         self.assertNotIn(self.cid,ids);self.assertIn('MH-MOCK-02',ids)
     def test_platforms_can_choose_independent_order_and_cover(self):
         self.app.generate('mock-01');d=self.app.latest(self.cid,'xiaohongshu')['data']
-        d['asset_ids'].reverse();d['cover_asset']=d['asset_ids'][0];self.app.add_revision(self.cid,'xiaohongshu',d)
+        d['asset_ids'].reverse();d['image_order']=d['asset_ids'];d['cover_asset']=d['asset_ids'][0];self.app.add_revision(self.cid,'xiaohongshu',d|{'platform_visual_override':True})
         r=self.app.review(self.cid,'xiaohongshu',False)
         self.assertEqual(r['image_check']['effective_count'],9)
         self.assertFalse({'image_count','image_quality'} & {b['code'] for b in r['hard_blocks']})

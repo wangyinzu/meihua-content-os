@@ -49,6 +49,29 @@ def test_invalid_copy_does_not_hide_existing_canonical_cover_or_image_order():
     assert 'xiaohongshu' not in item['drafts']
 
 
+def test_legacy_platform_order_differences_do_not_create_visual_overrides():
+    raw,projects,ids=_state()
+    tables=raw['state']['live_ai']['tables']
+    revisions=next(t['rows'] for t in tables if t['name']=='revisions')
+    xhs=next(r for r in revisions if r['platform']=='xiaohongshu')
+    draft=json.loads(xhs['data']);draft['asset_ids']=list(reversed(ids));draft['cover_asset']=ids[-1]
+    xhs['data']=json.dumps(draft)
+    item=content_library(raw,projects)[0]
+    assert item['visual_package']['asset_ids']==ids
+    assert item['visual_package']['image_order']==ids
+    assert item['visual_package']['platform_overrides']=={}
+
+
+def test_persisted_shared_package_and_explicit_override_are_authoritative():
+    raw,projects,ids=_state()
+    tables=raw['state']['live_ai']['tables']
+    package={'asset_ids':ids,'image_order':ids,'cover_asset':ids[0],
+             'platform_overrides':{'xiaohongshu':{'asset_ids':ids,'image_order':list(reversed(ids)),'cover_asset':ids[0]}}}
+    tables.append({'name':'content_visual_packages','rows':[{'content_id':'content-one','data':json.dumps(package)}]})
+    item=content_library(raw,projects)[0]
+    assert item['visual_package']==package
+
+
 def test_content_inventory_labels_manual_and_auto_batches_without_replacing_history():
     raw,projects,_=_state()
     items=content_library(raw,projects)

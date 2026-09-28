@@ -37,6 +37,8 @@ class WorkflowTest(unittest.TestCase):
                 aid='test-'+a['id'];ids.append(aid)
                 shutil.copyfile(self.root/'nine-fixture'/a['data']['path'],self.root/a['data']['path'])
                 self.os.db.execute('INSERT INTO assets VALUES(?,?,?)',(aid,'villa-dr',dump(a['data'])))
+            package={'asset_ids':ids,'image_order':ids,'cover_asset':ids[0],'platform_overrides':{}}
+            self.os.db.execute('INSERT OR REPLACE INTO content_visual_packages VALUES(?,?,?)',(self.cid,dump(package),'test-fixture'))
             project=next(p['data'] for p in self.os.rows('projects') if p['id']=='villa-dr')
             for pl in ('douyin','xiaohongshu'):
                 d=self.os.latest(self.cid,pl)['data'];d.update(asset_ids=ids,cover_asset=ids[0])
@@ -55,6 +57,23 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(review['rights_status'],'rights_pending')
             self.assertNotIn('rights',{x['code'] for x in review['hard_blocks']})
         self.assertEqual(self.os.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0],0)
+
+    def test_platform_copy_revisions_share_one_persisted_visual_package(self):
+        ids=self.os.latest(self.cid,'douyin')['data']['asset_ids']
+        package=self.os.db.execute('SELECT data FROM content_visual_packages WHERE content_id=?',(self.cid,)).fetchone()
+        self.assertIsNotNone(package)
+        for platform in ('douyin','xiaohongshu'):
+            stored=json.loads(self.os.db.execute(
+                'SELECT data FROM revisions WHERE content_id=? AND platform=? ORDER BY version DESC LIMIT 1',(self.cid,platform)).fetchone()['data'])
+            self.assertNotIn('asset_ids',stored)
+            self.assertNotIn('cover_asset',stored)
+            self.assertEqual(self.os.latest(self.cid,platform)['data']['asset_ids'],ids)
+        xhs=self.os.latest(self.cid,'xiaohongshu')['data']
+        xhs['asset_ids']=list(reversed(ids));xhs['image_order']=list(reversed(ids));xhs['cover_asset']=ids[-1]
+        with self.assertRaisesRegex(ValueError,'shared_visual_package_mismatch'):
+            self.os.add_revision(self.cid,'xiaohongshu',xhs)
+        self.os.add_revision(self.cid,'xiaohongshu',xhs|{'platform_visual_override':True})
+        self.assertEqual(self.os.visual_package(self.cid)['platform_overrides']['xiaohongshu']['image_order'],list(reversed(ids)))
 
     def test_no_watermark_is_not_permission(self):
         self.assertTrue(all(a['data']['watermark']=='none_observed' for a in self.os.rows('assets')))

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS licenses(id TEXT PRIMARY KEY,project_id TEXT REFERENC
 CREATE TABLE IF NOT EXISTS publish_rights_approvals(project_id TEXT NOT NULL,platform TEXT NOT NULL,binding TEXT NOT NULL,owner TEXT NOT NULL,evidence_ref TEXT NOT NULL,rationale TEXT NOT NULL,approved_at TEXT NOT NULL,PRIMARY KEY(project_id,platform));
 CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,platform TEXT NOT NULL,data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS contents(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),topic TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS content_visual_packages(content_id TEXT PRIMARY KEY REFERENCES contents(id),data TEXT NOT NULL,updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS revisions(content_id TEXT REFERENCES contents(id),platform TEXT NOT NULL,version INTEGER NOT NULL,data TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(content_id,platform,version));
 CREATE TRIGGER IF NOT EXISTS immutable_revision_update BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'revisions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_revision_delete BEFORE DELETE ON revisions BEGIN SELECT RAISE(ABORT,'revisions are immutable'); END;
@@ -110,12 +111,59 @@ class OS:
         row = self.db.execute('SELECT * FROM revisions WHERE content_id=? AND platform=? ORDER BY version DESC LIMIT 1', (cid, platform)).fetchone()
         if not row:
             raise ValueError('content version missing')
-        return dict(row) | {'data': json.loads(row['data'])}
+        data=json.loads(row['data'])
+        package=self.visual_package(cid)
+        if package:
+            visual=package.get('platform_overrides',{}).get(platform,package)
+            data.update({k:visual[k] for k in ('asset_ids','cover_asset') if k in visual})
+            if platform in package.get('platform_overrides',{}):data['platform_visual_override']=True
+        return dict(row) | {'data': data}
+
+    def visual_package(self, cid):
+        row=self.db.execute('SELECT data FROM content_visual_packages WHERE content_id=?',(cid,)).fetchone()
+        if row:return json.loads(row['data'])
+        # Older databases stored the same visual fields in each platform revision.
+        rows={r['platform']:json.loads(r['data']) for r in self.db.execute(
+            'SELECT r.platform,r.data FROM revisions r JOIN (SELECT platform,MAX(version) version FROM revisions WHERE content_id=? GROUP BY platform) latest ON latest.platform=r.platform AND latest.version=r.version WHERE r.content_id=?',(cid,cid))}
+        base=rows.get('douyin') or rows.get('xiaohongshu')
+        if not base or not base.get('asset_ids') or not base.get('cover_asset'):return None
+        package={k:base[k] for k in ('asset_ids','image_order','cover_asset') if k in base}
+        package.setdefault('image_order',package['asset_ids'])
+        overrides={}
+        for platform,draft in rows.items():
+            override=draft.get('platform_visual_override')
+            if override is True and draft.get('asset_ids') and draft.get('cover_asset'):
+                overrides[platform]={k:draft[k] for k in ('asset_ids','image_order','cover_asset') if k in draft}
+            elif isinstance(override,dict) and override.get('asset_ids') and override.get('cover_asset'):
+                overrides[platform]={k:override[k] for k in ('asset_ids','image_order','cover_asset') if k in override}
+                overrides[platform].setdefault('image_order',overrides[platform]['asset_ids'])
+        return package|{'platform_overrides':overrides}
 
     def add_revision(self, cid, platform, payload):
         if platform not in PLATFORMS:
             raise ValueError('unknown platform')
+        payload=dict(payload)
+        override=payload.pop('platform_visual_override',None)
+        ids=payload.get('asset_ids')
+        incoming={'asset_ids':ids,'image_order':payload.get('image_order') or ids,'cover_asset':payload.get('cover_asset')} if isinstance(ids,list) and ids and payload.get('cover_asset') in ids else None
+        package=self.visual_package(cid)
+        if not package and incoming:
+            package={**incoming,'platform_overrides':{}}
+        elif package and incoming:
+            candidate=override if isinstance(override,dict) else incoming
+            candidate={**candidate,'image_order':candidate.get('image_order') or candidate.get('asset_ids')}
+            base={k:package.get(k) for k in ('asset_ids','image_order','cover_asset')}
+            current=package.get('platform_overrides',{}).get(platform,base)
+            current={**current,'image_order':current.get('image_order') or current.get('asset_ids')}
+            if override:
+                if candidate!=base:package.setdefault('platform_overrides',{})[platform]=candidate
+            elif candidate!={k:current.get(k) for k in ('asset_ids','image_order','cover_asset')}:
+                raise ValueError('shared_visual_package_mismatch')
+        if package and incoming:
+            for key in ('asset_ids','image_order','cover_asset'):payload.pop(key,None)
         with self.db:
+            if package and incoming:
+                self.db.execute('INSERT INTO content_visual_packages VALUES(?,?,?) ON CONFLICT(content_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at',(cid,dump(package),utcnow()))
             old = self.db.execute('SELECT * FROM revisions WHERE content_id=? AND platform=? ORDER BY version DESC LIMIT 1', (cid, platform)).fetchone()
             if old and old['data'] == dump(payload):
                 return old['version']
