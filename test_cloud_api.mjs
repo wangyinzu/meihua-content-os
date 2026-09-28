@@ -46,8 +46,8 @@ assert.equal(imageType(Uint8Array.from([0,0,0,0,0x66,0x74,0x79,0x70,0x61,0x76,0x
 assert.equal(imageType(Uint8Array.from([1,2,3,4])),null);count++;
 const routed=attachAssetRoutes({projects:[{assets:[{id:'asset-one',available:false,durable_asset_id:42}]}]});
 assert.equal(routed.projects[0].assets[0].public_image,'/api/asset?id=asset-one');assert.equal(routed.projects[0].assets[0].available,true);assert.equal('durable_asset_id' in routed.projects[0].assets[0],false);count++;
-assert.equal(liveStatus({providerStatus:'Healthy'}),'Healthy');assert.equal(liveStatus({providerStatus:'Healthy',error:'TimeoutError'}),'Degraded');assert.equal(liveStatus({providerStatus:'Healthy',paused:true}),'Paused');assert.equal(liveStatus({providerStatus:'Healthy',running:true}),'Working');count++;
-const ui=readFileSync(new URL('./control-center/app.js',import.meta.url),'utf8');
+assert.equal(liveStatus({providerStatus:'Healthy'}),'Recorded calls include success');assert.equal(liveStatus({providerStatus:'Healthy',error:'TimeoutError'}),'Recorded calls include success');assert.equal(liveStatus({providerStatus:'Degraded'}),'Recorded calls include failures');assert.equal(liveStatus({providerStatus:'Unknown'}),'Provider health unverified');assert.equal(liveStatus({providerStatus:'Healthy',paused:true}),'Paused');assert.equal(liveStatus({providerStatus:'Healthy',running:true}),'Working');count++;
+const ui=readFileSync(new URL('./control-center/app.js',import.meta.url),'utf8');assert.match(ui,/Recent provider status/);assert.match(ui,/not a live health check/);count++;
 assert.match(ui,/journalLimit=6/);assert.match(ui,/id="journalMore"/);count++;
 const contentPage=ui.match(/function finalDraft[\s\S]*?function bindFinalPackages[^\n]*/)[0];
 assert.match(contentPage,/data\.content_library/);assert.match(contentPage,/暂无最终稿/);assert.match(contentPage,/s\.reviews\?\.\[pl\]\?\.status/);assert.match(contentPage,/data-receipt-form/);assert.doesNotMatch(contentPage,/production_records|attribution|source_url|data-asset|bindAssets\(\)/);count++;

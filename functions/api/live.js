@@ -7,7 +7,7 @@ export function attachAssetRoutes(state){
  return state;
 }
 export function liveStatus({paused,running,error,providerStatus}){
- return paused?'Paused':running?'Working':error?'Degraded':providerStatus==='Healthy'?'Healthy':'Online';
+ return paused?'Paused':running?'Working':providerStatus==='Degraded'?'Recorded calls include failures':providerStatus==='Healthy'?'Recorded calls include success':'Provider health unverified';
 }
 export async function onRequestGet({request,env}){try{
  await authenticate(request,env);
