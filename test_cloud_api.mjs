@@ -29,10 +29,13 @@ assert.equal(autonomous.value.autonomous_operation,true);assert.equal(autonomous
 const stopped=change({...autonomous.value,changed_at:null,weekly_gate:{run_id:'one'}},{action:'autonomous_off',confirmed:true,request_id:'unit-autonomy-000002'},actor);
 assert.equal(stopped.value.autonomous_operation,false);assert.equal(stopped.value.paused,true);assert.equal(stopped.value.ai_enabled,false);assert.equal('weekly_gate' in stopped.value,false);count++;
 assert.throws(()=>change(c,{action:'import_url',confirmed:true,request_id:'unit-import-00000002',project_url:'http://studio.example/project'},actor),/invalid_project_url/);count++;
-const manual=change({...c,changed_at:null},{action:'manual_weekly',confirmed:true,request_id:'unit-manual-weekly-00001'},actor);
-assert.equal(manual.value.pending_owner_operation.kind,'manual_weekly');assert.equal(manual.value.ai_enabled,false);assert.equal(manual.value.publishing_disabled,true);count++;
+const manual=change({...c,changed_at:null},{action:'manual_new_batch',confirmed:true,request_id:'unit-manual-batch-000001',week_start:'2026-09-28'},actor);
+assert.equal(manual.value.pending_owner_operation.kind,'manual_new_batch');assert.equal(manual.value.pending_owner_operation.week_start,'2026-09-28');assert.equal(manual.value.ai_enabled,false);assert.equal(manual.value.publishing_disabled,true);count++;
+assert.throws(()=>change({...c,changed_at:null},{action:'manual_new_batch',confirmed:true,request_id:'unit-manual-batch-000002',week_start:'2026-09-29'},actor),/invalid_manual_batch_week_start/);count++;
 const recovery=change({...c,changed_at:null},{action:'recover_weekly',confirmed:true,request_id:'unit-recovery-0000001',plan_id:'week-2026-09-28',slot_numbers:[14,2]},actor);
 assert.deepEqual(recovery.value.pending_owner_operation.slot_numbers,[2,14]);count++;
+const manualRecovery=change({...c,changed_at:null},{action:'recover_weekly',confirmed:true,request_id:'unit-recovery-0000003',plan_id:'week-2026-09-28-batch-a1b2c3d4e5f6',slot_numbers:[1]},actor);
+assert.equal(manualRecovery.value.pending_owner_operation.plan_id,'week-2026-09-28-batch-a1b2c3d4e5f6');count++;
 assert.throws(()=>change({...c,changed_at:null},{action:'recover_weekly',confirmed:true,request_id:'unit-recovery-0000002',plan_id:'week-2026-09-28',slot_numbers:[2,2]},actor),/invalid_recovery_request/);count++;
 const receipt=change({...c,changed_at:null},{action:'publish_receipt',confirmed:true,request_id:'unit-receipt-00000001',content_id:'MH-WEB-ONE',platform:'douyin',published_at:new Date(Date.now()-3600000).toISOString(),url:'https://www.douyin.com/video/123'},actor);
 assert.equal(receipt.value.pending_owner_operation.kind,'publish_receipt');assert.equal(receipt.value.ai_enabled,false);count++;
@@ -51,7 +54,7 @@ const ui=readFileSync(new URL('./control-center/app.js',import.meta.url),'utf8')
 assert.match(ui,/journalLimit=6/);assert.match(ui,/id="journalMore"/);count++;
 const contentPage=ui.match(/function finalDraft[\s\S]*?function bindFinalPackages[^\n]*/)[0];
 assert.match(contentPage,/data\.content_library/);assert.match(contentPage,/暂无最终稿/);assert.match(contentPage,/s\.reviews\?\.\[pl\]\?\.status/);assert.match(contentPage,/data-receipt-form/);assert.match(contentPage,/function visualPackage/);assert.match(contentPage,/pkg\?\.cover_asset/);assert.match(contentPage,/finalVisualPackage\(s,p\)/);assert.doesNotMatch(contentPage,/production_records|attribution|source_url|data-asset|bindAssets\(\)/);const copyRenderer=contentPage.match(/function finalPackage\(s,p,pl,d\)[\s\S]*?function finalVisualPackage/)[0];assert.doesNotMatch(copyRenderer,/final-images/);count++;
-assert.match(ui,/生成未来 7 天内容/);assert.match(ui,/全部历史/);assert.match(ui,/data-metrics-form/);count++;
+assert.match(ui,/生成未来 7 天内容/);assert.match(ui,/全部历史/);assert.match(ui,/data-metrics-form/);assert.match(ui,/手动新建批次/);assert.match(ui,/不影响自动 Weekly/);assert.match(ui,/不覆盖历史内容/);assert.match(ui,/14 个 slots = 7 个主稿 \+ 7 个备选/);assert.match(ui,/新建批次/);assert.match(ui,/恢复未完成内容/);assert.match(ui,/\$\{done\}\/14 完成，\$\{failed\} 个待 Recovery/);assert.match(ui,/进入 Content Memory \/ Learning/);count++;
 assert.match(ui,/function publication\(s\)/);assert.match(ui,/部分已发布/);count++;
 assert.match(ui,/reviewFailed\?\'Review未通过\'/);assert.match(ui,/filter\(pl=>!finalDraft\(s\.drafts\?\.\[pl\]\)\)/);count++;
 assert.match(ui,/getBoundingClientRect\(\).*e\.clientX<r\.left/);count++;

@@ -28,15 +28,19 @@ export async function file(env,name,fetcher=fetch){const r=await github(env,`con
 export function validateControl(c){if(c.version!==1||['paused','ai_enabled','publishing_disabled','autonomous_operation'].some(k=>typeof c[k]!=='boolean')||c.publishing_disabled!==true)throw new Fault('control_invalid');return c}
 export function change(c,body,actor,now=Date.now()){
  validateControl(c);
- const actions=['pause','resume','ai_off','ai_on','autonomous_on','autonomous_off','import_url','swap_weekly','manual_weekly','recover_weekly','publish_receipt','metrics'];
+ const actions=['pause','resume','ai_off','ai_on','autonomous_on','autonomous_off','import_url','swap_weekly','manual_new_batch','recover_weekly','publish_receipt','metrics'];
  if(body.confirmed!==true||!actions.includes(body.action)||!/^[-a-zA-Z0-9]{16,80}$/.test(body.request_id||''))throw new Fault('invalid_control',400);
  let project;
  if(body.action==='import_url')try{project=new URL(body.project_url);if(project.protocol!=='https:'||project.username||project.password||project.port||body.project_url.length>2048)throw Error()}catch{throw new Fault('invalid_project_url',400)}
  if(body.action==='swap_weekly'&&(!/^week-\d{4}-\d{2}-\d{2}$/.test(body.plan_id||'')||!/^\d{4}-\d{2}-\d{2}$/.test(body.day||'')))throw new Fault('invalid_weekly_swap',400);
  let ownerPayload={};
+ if(body.action==='manual_new_batch'){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(body.week_start||'')||new Date(body.week_start+'T00:00:00Z').getUTCDay()!==1)throw new Fault('invalid_manual_batch_week_start',400);
+  ownerPayload={week_start:body.week_start};
+ }
  if(body.action==='recover_weekly'){
   const slots=body.slot_numbers;
-  if(!/^week-\d{4}-\d{2}-\d{2}$/.test(body.plan_id||'')||!Array.isArray(slots)||!slots.length||slots.some(n=>!Number.isInteger(n)||n<1||n>14)||new Set(slots).size!==slots.length)throw new Fault('invalid_recovery_request',400);
+  if(!/^week-\d{4}-\d{2}-\d{2}(?:-batch-[a-f0-9]{12})?$/.test(body.plan_id||'')||!Array.isArray(slots)||!slots.length||slots.some(n=>!Number.isInteger(n)||n<1||n>14)||new Set(slots).size!==slots.length)throw new Fault('invalid_recovery_request',400);
   ownerPayload={plan_id:body.plan_id,slot_numbers:[...slots].sort((a,b)=>a-b)};
  }
  if(body.action==='publish_receipt'){
@@ -58,10 +62,10 @@ export function change(c,body,actor,now=Date.now()){
  if(body.action==='pause'||body.action==='resume')next.paused=body.action==='pause';
  else if(body.action==='autonomous_on'){next.autonomous_operation=true;next.paused=false;next.ai_enabled=false}
  else if(body.action==='autonomous_off'){next.autonomous_operation=false;next.paused=true;next.ai_enabled=false;delete next.weekly_gate}
- else if(!['import_url','swap_weekly','manual_weekly','recover_weekly','publish_receipt','metrics'].includes(body.action))next.ai_enabled=body.action==='ai_on';
+ else if(!['import_url','swap_weekly','manual_new_batch','manual_weekly','recover_weekly','publish_receipt','metrics'].includes(body.action))next.ai_enabled=body.action==='ai_on';
  if(body.action==='import_url')next.pending_import={request_id:body.request_id,project_url:project.href,requested_at:next.changed_at};
  if(body.action==='swap_weekly')next.pending_weekly_swap={request_id:body.request_id,plan_id:body.plan_id,day:body.day,requested_at:next.changed_at};
- if(['manual_weekly','recover_weekly','publish_receipt','metrics'].includes(body.action))next.pending_owner_operation={...ownerPayload,payload:ownerPayload,request_id:body.request_id,kind:body.action,actor:actor.sub,requested_at:next.changed_at};
+ if(['manual_new_batch','recover_weekly','publish_receipt','metrics'].includes(body.action))next.pending_owner_operation={...ownerPayload,payload:ownerPayload,request_id:body.request_id,kind:body.action,actor:actor.sub,requested_at:next.changed_at};
  next.receipts=[...old,{id:body.request_id,action:body.action,actor:actor.sub,at:next.changed_at,...(project?{source_host:project.hostname}:{}),before:{paused:c.paused,ai_enabled:c.ai_enabled,autonomous_operation:c.autonomous_operation},after:{paused:next.paused,ai_enabled:next.ai_enabled,autonomous_operation:next.autonomous_operation}}].slice(-100);
  return {value:next,reused:false};
 }
