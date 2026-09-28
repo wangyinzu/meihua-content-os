@@ -294,8 +294,13 @@ def recover_content(app,pid,now):
     progress.update(stage='review',last_successful_stage='compose')
     review_assets=[a for a in candidate['assets'] if a['id'] in union]
     review_images=review_visuals(app,dict(candidate,assets=review_assets),10)
-    review_result,review_ids=resume_call(adapter,'review','main',review_payload(result,review_assets),now,REVIEW_INSTRUCTION,review_images,critical=True);calls+=review_ids
-    result['independent_review']=combine_reviews([review_result],union)
+    review_context=review_payload(result,review_assets)
+    for attempt in range(2):
+        review_note=(' Previous response had an invalid schema. Return approved as a JSON boolean, issues as a JSON array, and reviewed_asset_ids exactly as the visible asset ID list.' if attempt else '')
+        review_result,review_ids=resume_call(adapter,'review','main',review_context,now,REVIEW_INSTRUCTION+review_note,review_images,critical=True,force_regenerate=bool(attempt));calls+=review_ids
+        try:result['independent_review']=combine_reviews([review_result],union);break
+        except AIUnavailable as exc:
+            if attempt or str(exc) not in ('invalid_independent_review','independent_review_coverage_missing','independent_review_coverage_mismatch'):raise
     progress.update(stage='decision_persistence',last_successful_stage='review')
     result['visual_package']=shared_visual_package(result['platforms'])
     decision_id=save_decision(app,'daily',data_note,result,calls,now)
