@@ -24,6 +24,14 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual(len(rows),14);self.assertEqual(len({r['day'] for r in rows}),7)
         self.assertTrue(all({x['role'] for x in rows if x['day']==d}=={'primary','backup'} for d in {r['day'] for r in rows}))
         self.assertEqual([r['role'] for r in rows],['primary']*7+['backup']*7)
+    def test_existing_weekly_slot_schema_migrates_reuse_marker(self):
+        app=init_mock(self.root/'legacy_ai',base=Path(__file__).parent,count=0)
+        app.db.execute('CREATE TABLE weekly_slots(plan_id TEXT,day TEXT,role TEXT,content_id TEXT,project_id TEXT,status TEXT,ordinal INTEGER)')
+        schema(app)
+        columns={r['name'] for r in app.db.execute('PRAGMA table_info(weekly_slots)')}
+        self.assertIn('reused',columns)
+        self.assertEqual(app.db.execute('SELECT dflt_value FROM pragma_table_info("weekly_slots") WHERE name="reused"').fetchone()[0],'0')
+        app.close()
     def test_manual_batches_are_independent_and_auto_weekly_ignores_them(self):
         automatic=create_plan(self.app,self.ids,self.now);self.app.close()
         with patch('weekly_automation.durable_candidates',return_value=self.ids):
@@ -57,9 +65,32 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual(len(calls),14)
         self.assertEqual(self.app.db.execute('SELECT state FROM weekly_plans WHERE id=?',(automatic,)).fetchone()['state'],'producing')
         with patch('weekly_automation.durable_candidates',return_value=self.ids[:13]):
-            with self.assertRaisesRegex(ValueError,'manual_batch_inventory_insufficient:13/14'):
-                create_manual_batch(self.root,'dddddddd-dddd-4ddd-8ddd-dddddddddddd','2026-09-28')
-        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],2)
+            insufficient=create_manual_batch(self.root,'dddddddd-dddd-4ddd-8ddd-dddddddddddd','2026-09-28')
+        self.assertEqual(insufficient['state'],'insufficient_unique_inventory')
+        self.assertEqual(self.app.db.execute('SELECT state FROM weekly_plans WHERE id=?',(insufficient['plan_id'],)).fetchone()['state'],'insufficient_unique_inventory')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots WHERE plan_id=?',(insufficient['plan_id'],)).fetchone()[0],0)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],3)
+
+    def test_recently_completed_manual_batch_requires_explicit_reuse_and_marks_slots(self):
+        import json
+        now=datetime.now(timezone.utc)
+        with self.app.db:
+            for asset in self.app.rows('assets'):
+                asset['data']['durable_store']='private_github_release_v1'
+                self.app.db.execute('UPDATE assets SET data=? WHERE id=?',(json.dumps(asset['data']),asset['id']))
+        plan=create_plan(self.app,self.ids,now)
+        with self.app.db:
+            self.app.db.execute("UPDATE weekly_plans SET state='production_complete',updated_at=? WHERE id=?",(now.isoformat(),plan))
+            self.app.db.execute("UPDATE weekly_slots SET status='production_complete',content_id='completed-'||ordinal WHERE plan_id=?",(plan,))
+        self.app.close()
+        blocked=create_manual_batch(self.root,'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','2026-10-05')
+        self.assertEqual((blocked['state'],blocked['unique_candidates'],blocked['slots']),('insufficient_unique_inventory',0,0))
+        reused=create_manual_batch(self.root,'ffffffff-ffff-4fff-8fff-ffffffffffff','2026-10-05',allow_reuse=True)
+        self.assertEqual((reused['state'],reused['reused_projects'],reused['slots']),('producing',14,14))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai');schema(self.app)
+        rows=self.app.db.execute('SELECT reused FROM weekly_slots WHERE plan_id=?',(reused['plan_id'],)).fetchall()
+        self.assertEqual(len(rows),14);self.assertTrue(all(row['reused']==1 for row in rows))
     def test_recovery_selects_the_requested_manual_batch_excluded_from_auto_weekly(self):
         automatic=create_plan(self.app,self.ids,self.now);self.app.close()
         with patch('weekly_automation.durable_candidates',return_value=self.ids):
@@ -156,12 +187,29 @@ class WeeklyAutomationTests(unittest.TestCase):
              patch('weekly_automation.GitHubReleaseStore') as release_store:
             result=supply(self.root,now=self.now,force=True)
         self.app=PreparationRuntime(self.root/'live_ai')
-        self.assertEqual(result['state'],'needs_assets')
+        self.assertEqual(result['state'],'insufficient_unique_inventory')
         sync.assert_called_once_with(unittest.mock.ANY,release_store.return_value,{'new-candidate'})
         config=__import__('json').loads((self.root/'public_test'/'config.json').read_text(encoding='utf-8'))['public_collection']
         from architecture_source_registry import active_source_urls
         self.assertEqual(config['sources'],active_source_urls())
         self.assertEqual((config['projects_per_run'],config['daily_download_mb']),(4,96))
+
+    def test_auto_supply_uses_live_history_and_records_insufficient_unique_inventory(self):
+        self.app.close();seen=[]
+        def no_unique(candidates,history_app=None,now=None,allow_reuse=False):
+            seen.append(history_app is not None and history_app.environment=='mock')
+            return []
+        with patch('weekly_automation.init_mock',side_effect=lambda target,base,count:init_mock(target,Path(__file__).parent,count)), \
+             patch('weekly_automation.durable_candidates',side_effect=no_unique), \
+             patch('weekly_automation.discover',return_value={'inventory':{'candidate_project_ids':[]}}):
+            result=supply(self.root,now=self.now,force=True)
+        self.assertEqual(result['state'],'insufficient_unique_inventory')
+        self.assertEqual(seen,[True,True])
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai');schema(self.app)
+        row=self.app.db.execute('SELECT state,error FROM weekly_plans').fetchone()
+        self.assertEqual(row['state'],'insufficient_unique_inventory')
+        self.assertIn('unique candidates',row['error'])
     def test_inventory_only_supply_never_creates_production_plan_or_slots(self):
         self.app.close()
         from live_ai_dry_run import PreparationRuntime
@@ -325,7 +373,8 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual((recovered['state'],recovered['completed']),('production_complete',14))
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai');second_now=self.now+__import__('datetime').timedelta(days=7)
-        second=create_plan(self.app,self.ids,second_now)
+        next_ids=[f'new-week-{i:02}' for i in range(14)]
+        second=create_plan(self.app,next_ids,second_now)
         self.assertNotEqual(first,second);self.app.close()
         next_week=run(self.root,second_now,self.producer,persist=False)
         self.assertEqual((next_week['state'],next_week['completed']),('production_complete',14))

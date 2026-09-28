@@ -10,7 +10,7 @@ from PIL import Image
 
 from ai_decision import validate_editor
 from ai_decision import review_visuals
-from six_project_production import REVIEW_INSTRUCTION,durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,retain_nine_visual_assets,review_payload,selected_visual_analysis,transfer
+from six_project_production import REVIEW_INSTRUCTION,durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,project_identity,retain_nine_visual_assets,review_payload,selected_visual_analysis,transfer
 from fixtures import init_mock
 
 
@@ -174,6 +174,40 @@ class SixProjectProductionTests(unittest.TestCase):
                         'data':{'durable_store':'private_github_release_v1','path':f'media/{project}-{i}.jpg'}}
                        for i in range(count)]
         self.assertEqual(durable_candidates(FakeApp(assets)),['qualified'])
+
+    def test_project_identity_matches_id_canonical_url_source_id_and_normalized_name(self):
+        cases=[
+            ({'id':'same-id','data':{}},{'id':'same-id','data':{}},'project id'),
+            ({'id':'old','data':{'canonical_source_id':'site:42'}},{'id':'new','data':{'canonical_source_id':'SITE:42'}},'canonical source id'),
+            ({'id':'old','data':{'source':'https://www.Example.com/projects/eleven50/?utm_source=x'}},{'id':'new','data':{'source':'https://example.com/projects/eleven50'}},'source URL'),
+            ({'id':'old','data':{'name':'Eleven 50'}},{'id':'new','data':{'name':'eleven-50'}},'normalized project name'),
+        ]
+        for left,right,label in cases:
+            with self.subTest(identity=label):self.assertTrue(project_identity(left)&project_identity(right))
+
+    def test_durable_candidates_exclude_recent_content_but_allow_explicit_reuse(self):
+        import sqlite3
+        class Projects:
+            def __init__(self,projects,assets):self.projects=projects;self.assets=assets
+            def rows(self,table):
+                return self.projects if table=='projects' else [{'id':'fact','project_id':'new','data':{'verified':True,'source':'https://example.com/project'}}] if table=='facts' else self.assets
+            def setting(self,key):return {}
+        class History:
+            def __init__(self):
+                self.db=sqlite3.connect(':memory:');self.db.row_factory=sqlite3.Row
+                self.db.executescript('CREATE TABLE weekly_plans(id,updated_at,started_at,week_start); CREATE TABLE weekly_slots(plan_id,project_id,status,content_id);')
+                self.db.execute("INSERT INTO weekly_plans VALUES('old','2026-09-28T00:00:00+00:00','2026-09-28T00:00:00+00:00','2026-09-28')")
+                self.db.execute("INSERT INTO weekly_slots VALUES('old','old','production_complete','content-old')");self.db.commit()
+            def rows(self,table):return [{'id':'old','data':{'name':'Eleven 50','source':'https://www.example.com/project'}}]
+        assets=[{'id':f'a{i}','project_id':'new','data':{'durable_store':'private_github_release_v1','path':f'media/{i}.jpg'}} for i in range(9)]
+        candidates=Projects([{'id':'new','data':{'name':'eleven-50','source':'https://example.com/project/'}}],assets)
+        history=History()
+        from datetime import datetime,timezone
+        now=datetime(2026,9,28,tzinfo=timezone.utc)
+        self.assertEqual(durable_candidates(candidates,history_app=history,now=now),[])
+        self.assertEqual(durable_candidates(candidates,history_app=history,now=now,allow_reuse=True),['new'])
+        history.db.execute("UPDATE weekly_plans SET updated_at='2026-07-01T00:00:00+00:00'");history.db.commit()
+        self.assertEqual(durable_candidates(candidates,history_app=history,now=now),['new'])
 
     def test_existing_project_restores_before_nine_image_assessment(self):
         assets=[{'id':f'a{i}','project_id':'villa','data':{'durable_store':'private_github_release_v1'}} for i in range(9)]

@@ -25,7 +25,7 @@ def _state(bad_copy=False):
                                       {'id':'week-2026-10-05-batch-a1b2c3d4e5f6','week_start':'2026-10-05','state':'production_complete'}]},
         {'name':'manual_weekly_batches','rows':[{'plan_id':'week-2026-10-05-batch-a1b2c3d4e5f6','request_id':'unit-request-12345678'}]},
         {'name':'weekly_slots','rows':[{'plan_id':'week-2026-09-28','content_id':'content-one','day':'2026-09-28',
-             'role':'primary','status':'production_complete','project_id':'project-one'},
+             'role':'primary','status':'production_complete','project_id':'project-one','reused':1},
             {'plan_id':'week-2026-10-05-batch-a1b2c3d4e5f6','content_id':'content-two','day':'2026-10-05',
              'role':'primary','status':'production_complete','project_id':'project-one'}]},
     ]}}}
@@ -38,6 +38,7 @@ def test_content_library_uses_independent_review_and_shared_visual_package():
     assert item['reviews']=={'douyin':{'status':'passed','version':1,'review_source':'independent_review'},
                              'xiaohongshu':{'status':'passed','version':1,'review_source':'independent_review'}}
     assert item['visual_package']=={'asset_ids':ids,'image_order':ids,'cover_asset':ids[0],'platform_overrides':{}}
+    assert item['reused'] is True
     assert all('asset_ids' not in draft and 'cover_asset' not in draft for draft in item['drafts'].values())
 
 

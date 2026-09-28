@@ -10,7 +10,7 @@ from persistence import GitHubBranchStore,export_state
 from public_assets import collect as discover
 from durable_assets import GitHubReleaseStore,sync_qualified
 from architecture_source_registry import active_source_urls
-from six_project_production import durable_candidates,transfer,produce
+from six_project_production import durable_candidates,project_identity,recent_production_identity_keys,transfer,produce
 
 TZ=ZoneInfo('Asia/Shanghai')
 TERMINAL=('needs_approval','ready_to_publish','rights_pending','production_complete')
@@ -73,7 +73,7 @@ def schema(app):
     CREATE TABLE IF NOT EXISTS weekly_slots(
       plan_id TEXT NOT NULL REFERENCES weekly_plans(id),day TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('primary','backup')),content_id TEXT,
-      project_id TEXT NOT NULL,status TEXT NOT NULL,ordinal INTEGER NOT NULL,
+      project_id TEXT NOT NULL,status TEXT NOT NULL,ordinal INTEGER NOT NULL,reused INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(plan_id,day,role),UNIQUE(plan_id,project_id));
     CREATE TABLE IF NOT EXISTS weekly_slot_failures(
       plan_id TEXT NOT NULL,day TEXT NOT NULL,role TEXT NOT NULL,project_id TEXT NOT NULL,
@@ -82,6 +82,8 @@ def schema(app):
     CREATE TABLE IF NOT EXISTS manual_weekly_batches(
       plan_id TEXT PRIMARY KEY REFERENCES weekly_plans(id),request_id TEXT NOT NULL UNIQUE);
     ''')
+    if 'reused' not in {r['name'] for r in app.db.execute('PRAGMA table_info(weekly_slots)')}:
+        app.db.execute('ALTER TABLE weekly_slots ADD COLUMN reused INTEGER NOT NULL DEFAULT 0')
 
 def failure_message(exc):
     message=' '.join(str(exc).split())[:500]
@@ -104,16 +106,23 @@ def create_plan(app,project_ids,now,plan_id=None):
         if not row:raise ValueError('weekly_plan_missing')
         start=date.fromisoformat(row['week_start']);ident=plan_id
     else:start=next_monday(now);ident='week-'+start.isoformat()
+    recent=recent_production_identity_keys(app,now);project_rows={p['id']:p for p in app.rows('projects')};selected=[];seen=set()
+    for pid in project_ids:
+        keys=project_identity(project_rows[pid]) if pid in project_rows else {'project:'+pid}
+        if keys & (recent|seen):continue
+        selected.append(pid);seen.update(keys)
+        if len(selected)==14:break
+    if len(selected)<14:raise ValueError(f'insufficient_unique_inventory:{len(selected)}/14')
     with app.db:
         app.db.execute('INSERT OR IGNORE INTO weekly_plans VALUES(?,?,?,"producing",14,0,0,?,?,NULL)',(ident,start.isoformat(),'Asia/Shanghai',utcnow(),utcnow()))
         app.db.execute('UPDATE weekly_plans SET state="producing",updated_at=?,error=NULL WHERE id=?',(utcnow(),ident))
-        for i,pid in enumerate(project_ids[:14]):
+        for i,pid in enumerate(selected):
             primary=i<7;day=(start+timedelta(days=i if primary else i-7)).isoformat();role='primary' if primary else 'backup'
-            app.db.execute('INSERT OR IGNORE INTO weekly_slots VALUES(?,?,?,?,?,?,?)',(ident,day,role,None,pid,'pending',i))
+            app.db.execute('INSERT OR IGNORE INTO weekly_slots(plan_id,day,role,content_id,project_id,status,ordinal) VALUES(?,?,?,?,?,?,?)',(ident,day,role,None,pid,'pending',i))
         app.event('weekly_plan_created',{'plan_id':ident,'week_start':start.isoformat(),'slots':14,'timezone':'Asia/Shanghai'})
     return ident
 
-def create_manual_batch(root,request_id,week_start):
+def create_manual_batch(root,request_id,week_start,allow_reuse=False):
     if not re.fullmatch(r'[a-f0-9-]{16,80}',request_id or ''):raise ValueError('invalid_manual_batch_request')
     try:start=date.fromisoformat(week_start)
     except (TypeError,ValueError):raise ValueError('invalid_manual_batch_week_start') from None
@@ -123,26 +132,38 @@ def create_manual_batch(root,request_id,week_start):
         schema(app)
         prior=app.db.execute('SELECT plan_id FROM manual_weekly_batches WHERE request_id=?',(request_id,)).fetchone()
         if prior:return {'state':'already_created','plan_id':prior['plan_id'],'week_start':week_start}
-        projects=durable_candidates(app)
-        if len(projects)<14:raise ValueError(f'manual_batch_inventory_insufficient:{len(projects)}/14')
+        now=datetime.now(timezone.utc)
+        unique=durable_candidates(app,history_app=app,now=now)
+        projects=durable_candidates(app,history_app=app,now=now,allow_reuse=allow_reuse)
         ident=f'week-{week_start}-batch-{digest(request_id)[:12]}'
+        recent=recent_production_identity_keys(app,now)
+        project_rows={p['id']:p for p in app.rows('projects')}
+        reused={pid for pid in projects if project_identity(project_rows[pid]) & recent}
         with app.db:
-            app.db.execute('INSERT INTO weekly_plans VALUES(?,?,?,"producing",14,0,0,?,?,NULL)',
-                           (ident,start.isoformat(),'Asia/Shanghai',utcnow(),utcnow()))
+            state='producing' if len(projects)>=14 else 'insufficient_unique_inventory'
+            error=None if state=='producing' else f'{len(unique)} unique candidates; {len(projects)} available with reuse'
+            app.db.execute('INSERT INTO weekly_plans VALUES(?,?,?,?,14,0,0,?,?,?)',
+                           (ident,start.isoformat(),'Asia/Shanghai',state,utcnow(),utcnow(),error))
             app.db.execute('INSERT INTO manual_weekly_batches VALUES(?,?)',(ident,request_id))
-            for i,pid in enumerate(projects[:14]):
-                day=(start+timedelta(days=i if i<7 else i-7)).isoformat()
-                app.db.execute('INSERT INTO weekly_slots VALUES(?,?,?,?,?,?,?)',
-                               (ident,day,'primary' if i<7 else 'backup',None,pid,'pending',i))
-            app.event('weekly_plan_created',{'plan_id':ident,'week_start':week_start,'slots':14,
-                                             'timezone':'Asia/Shanghai','batch_type':'manual'})
-        return {'state':'producing','plan_id':ident,'week_start':week_start,'qualified':len(projects),'slots':14}
+            if state=='producing':
+                for i,pid in enumerate(projects[:14]):
+                    day=(start+timedelta(days=i if i<7 else i-7)).isoformat()
+                    app.db.execute('INSERT INTO weekly_slots(plan_id,day,role,content_id,project_id,status,ordinal,reused) VALUES(?,?,?,?,?,?,?,?)',
+                                   (ident,day,'primary' if i<7 else 'backup',None,pid,'pending',i,int(pid in reused)))
+            app.event('weekly_plan_created' if state=='producing' else 'weekly_batch_blocked',{'plan_id':ident,'week_start':week_start,'slots':14 if state=='producing' else 0,
+                                             'timezone':'Asia/Shanghai','batch_type':'manual','allow_reuse':bool(allow_reuse),
+                                             'state':state,
+                                             'unique_candidates':len(unique),'reused_projects':len(reused) if allow_reuse else 0})
+        return {'state':state,'plan_id':ident,'week_start':week_start,'qualified':len(projects),
+                'unique_candidates':len(unique),'slots':14 if state=='producing' else 0,
+                'reused_projects':len(reused) if state=='producing' else 0}
     finally:app.close()
 
 def create_supply_checkpoint(app,now):
     start=next_monday(now);ident='week-'+start.isoformat()
     with app.db:
         app.db.execute('INSERT OR IGNORE INTO weekly_plans VALUES(?,?,?,"supplying",14,0,0,?,?,NULL)',(ident,start.isoformat(),'Asia/Shanghai',utcnow(),utcnow()))
+        app.db.execute('UPDATE weekly_plans SET state="supplying",updated_at=?,error=NULL WHERE id=?',(utcnow(),ident))
         app.event('weekly_supply_started',{'plan_id':ident,'week_start':start.isoformat(),'required':14,'timezone':'Asia/Shanghai'})
     return ident
 
@@ -155,7 +176,7 @@ def supply(root,now=None,force=False,inventory_only=False):
         if not current:
             if not force and now.astimezone(TZ).weekday()!=SUPPLY_WEEKDAY:return {'state':'not_due'}
             if not inventory_only:create_supply_checkpoint(app,now)
-        qualified=durable_candidates(public)
+        qualified=durable_candidates(public,history_app=app,now=now)
         if len(qualified)<14:
             collection=public.config.get('public_collection',{})
             collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,daily_download_mb=96)
@@ -164,10 +185,14 @@ def supply(root,now=None,force=False,inventory_only=False):
             report=discover(public,force=False)
             new_candidates=set(report.get('inventory',{}).get('candidate_project_ids',[]))
             if new_candidates:sync_qualified(public,GitHubReleaseStore(),new_candidates)
-            qualified=durable_candidates(public)
+            qualified=durable_candidates(public,history_app=app,now=now)
         if len(qualified)<14:
-            with app.db:app.event('weekly_supply_insufficient',{'qualified':len(qualified),'required':14})
-            return {'state':'needs_assets','qualified':len(qualified),'required':14}
+            ident=current['id'] if current else 'week-'+next_monday(now).isoformat()
+            with app.db:
+                app.db.execute('UPDATE weekly_plans SET state="insufficient_unique_inventory",updated_at=?,error=? WHERE id=?',
+                               (utcnow(),f'{len(qualified)} unique candidates; 14 required',ident))
+                app.event('weekly_supply_insufficient',{'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14})
+            return {'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14}
         if inventory_only:
             if current:
                 with app.db:app.db.execute('UPDATE weekly_plans SET state="supply_complete",updated_at=?,error=NULL WHERE id=?',(utcnow(),current['id']))
@@ -293,11 +318,11 @@ def execute(root,force=False,manual_run=False):
     GitHubBranchStore().save(export_state(root));return result
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute','create-manual-batch']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');p.add_argument('--request-id');p.add_argument('--week-start');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute','create-manual-batch']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');p.add_argument('--request-id');p.add_argument('--week-start');p.add_argument('--allow-reuse',action='store_true');a=p.parse_args()
     numbers=[int(x) for x in a.slot_numbers.split(',')] if a.slot_numbers else None
     if a.command=='create-manual-batch':
         if not a.request_id or not a.week_start:raise SystemExit('manual_batch_request_required')
-        result=create_manual_batch(a.root,a.request_id,a.week_start)
+        result=create_manual_batch(a.root,a.request_id,a.week_start,allow_reuse=a.allow_reuse)
         GitHubBranchStore().save(export_state(a.root))
     else:result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run,content_recovery=a.content_recovery) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
     print(json.dumps(result,ensure_ascii=False))

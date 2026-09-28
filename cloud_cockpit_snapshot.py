@@ -129,7 +129,7 @@ def content_library(raw,projects):
      overrides[pl]={k:override[k] for k in ('asset_ids','image_order','cover_asset') if k in override}
      overrides[pl].setdefault('image_order',overrides[pl]['asset_ids'])
    visual_package={**base,'platform_overrides':overrides}
-  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'batch_label':'Manual' if slot['plan_id'] in manual else 'Auto Weekly','batch_start':start,'batch_end':end,'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
+  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'reused':bool(slot.get('reused',0)),'batch_label':'Manual' if slot['plan_id'] in manual else 'Auto Weekly','batch_start':start,'batch_end':end,'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
  return sorted(library,key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
 
 def build():

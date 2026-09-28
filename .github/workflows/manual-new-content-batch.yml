@@ -48,11 +48,11 @@ jobs:
           p=c.get('pending_owner_operation') or {}
           start=p.get('week_start')
           if (p.get('kind')!='manual_new_batch' or p.get('request_id')!=request_id or not p.get('actor')
-              or not start or date.fromisoformat(start).weekday()!=0):raise SystemExit('manual_batch_owner_authorization_missing')
+              or not start or date.fromisoformat(start).weekday()!=0 or type(p.get('allow_reuse',False)) is not bool):raise SystemExit('manual_batch_owner_authorization_missing')
           if c.get('paused') is not False or c.get('publishing_disabled') is not True or c.get('ai_enabled') is not False or c.get('weekly_gate'):
               raise SystemExit('manual_batch_control_state_unsafe')
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:
-              out.write('request_id='+request_id+'\nweek_start='+start+'\n')
+              out.write('request_id='+request_id+'\nweek_start='+start+'\nallow_reuse='+str(p.get('allow_reuse',False)).lower()+'\n')
           PY
       - uses: actions/setup-python@v5
         with:
@@ -68,8 +68,11 @@ jobs:
         env:
           REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
           WEEK_START: ${{ steps.authorize.outputs.week_start }}
+          ALLOW_REUSE: ${{ steps.authorize.outputs.allow_reuse }}
         run: |
-          python weekly_automation.py create-manual-batch --root runtime --request-id "$REQUEST_ID" --week-start "$WEEK_START" | tee batch.json
+          reuse_args=()
+          if [ "$ALLOW_REUSE" = "true" ]; then reuse_args+=(--allow-reuse); fi
+          python weekly_automation.py create-manual-batch --root runtime --request-id "$REQUEST_ID" --week-start "$WEEK_START" "${reuse_args[@]}" | tee batch.json
           python -c "import json,os;d=json.load(open('batch.json'));assert d['state']=='producing',d;assert d['slots']==14,d;open(os.environ['GITHUB_OUTPUT'],'a').write('plan_id='+d['plan_id']+'\\n')"
       - name: Verify new batch, durable checkpoint and publishing lock
         env:
