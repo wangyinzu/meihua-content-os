@@ -4,7 +4,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 from ai_decision import validate_editor
-from six_project_production import REVIEW_INSTRUCTION,durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,retain_nine_visual_assets,review_payload,transfer
+from six_project_production import REVIEW_INSTRUCTION,durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,retain_nine_visual_assets,review_payload,selected_visual_analysis,transfer
 from fixtures import init_mock
 
 
@@ -26,6 +26,12 @@ class FakeApp:
 
 
 class SixProjectProductionTests(unittest.TestCase):
+    def test_content_recovery_ignores_legacy_text_and_filters_structured_visual_analysis(self):
+        ids={'a1','a2'}
+        self.assertEqual(selected_visual_analysis('legacy plain-text visual notes',ids),[])
+        rows=[{'asset_id':'a1','observation':'visible detail'},{'asset_id':'other','observation':'unselected'}]
+        self.assertEqual(selected_visual_analysis(__import__('json').dumps(rows),ids),[rows[0]])
+
     def test_one_rejected_visual_is_excluded_only_when_nine_remain(self):
         candidate={'assets':[{'id':f'a{i}'} for i in range(10)]}
         observations=[{'asset_id':f'a{i}'} for i in range(9)]

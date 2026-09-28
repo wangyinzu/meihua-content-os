@@ -218,9 +218,7 @@ def recover_content(app,pid,now):
     prior=next(((row,result) for row,result in decisions
                 if all(result.get('platforms',{}).get(pl)==existing[pl] for pl in existing)),None)
     if not prior:raise AIUnavailable('existing_visual_analysis_evidence_missing')
-    _,old_result=prior;visual_analysis=old_result.get('visual_analysis') or []
-    if {x.get('asset_id') for x in visual_analysis} != {a['id'] for a in candidate['assets']}:
-        raise AIUnavailable('existing_visual_analysis_coverage_mismatch')
+    _,old_result=prior;visual_analysis=selected_visual_analysis(old_result.get('visual_analysis'),union)
     review=old_result.get('independent_review') or {}
     reviewed=set(review.get('reviewed_asset_ids') or [])
     current_review_pass=(review.get('approved') is True and not blocking_review_issues(review)
@@ -253,30 +251,36 @@ def recover_content(app,pid,now):
     fixed={pl:{k:existing[pl][k] for k in ('asset_ids','cover_asset','attribution','source_url','fact_ids','platform','rule_version')}
            for pl in existing}
     frozen=', '.join(f'{pl}: asset_ids and cover_asset must exactly remain '+','.join(ids[pl])+'; preserve attribution, source_url, fact_ids, platform and rule_version.' for pl in targets)
-    prompt=preparation_instruction('editor',POLICY+''' Rewrite only the target platform copy variants listed in target_platforms. Return selected_project, candidates, rejected, reason, risks, confidence and both platform draft objects. For any platform not targeted, return its existing draft exactly unchanged. For targeted platforms, rewrite title and body only; do not change image IDs, cover, order, source/attribution metadata, fact IDs, platform, rule version, or hashtags. Use only supplied verified facts and stored visual observations. Do not include source-page titles, source URLs or internal production wording in title/body. Avoid a generic “这组图片” opening and repeated sentence patterns. Do not invent facts. The requested image order and cover are frozen: '''+frozen)
+    prompt=preparation_instruction('editor',POLICY+''' Rewrite only the target platform copy variants listed in target_platforms. Return selected_project, candidates, rejected, reason, risks, confidence and both platform draft objects. confidence must be a JSON number from 0 to 1. For any platform not targeted, return its existing draft exactly unchanged. For targeted platforms, rewrite title and body only; do not change image IDs, cover, order, source/attribution metadata, fact IDs, platform, rule version, or hashtags. Use only supplied verified facts and stored visual observations. Do not include source-page titles, source URLs or internal production wording in title/body. Avoid a generic “这组图片” opening and repeated sentence patterns. Do not invent facts. The requested image order and cover are frozen: '''+frozen)
     app.ai_call_options={'manual_override':True,'trigger_source':'manual','content_id':cid,'force_regenerate':True}
     adapter=ResponsesAdapter(app);calls=[]
-    result,call_ids=resume_call(adapter,'editor','main',data_note,now,prompt);calls+=call_ids
-    if result.get('selected_project')!=pid:raise AIUnavailable('content_recovery_project_changed')
     validation_data=dict(data_note)
     current_openings={copy_opening(d['body']) for d in existing.values() if isinstance(d.get('body'),str)}
     validation_data['recent_copy_openings']=[x for x in data_note['recent_copy_openings'] if x not in current_openings]
-    for pl in existing:
-        if pl not in targets:result.setdefault('platforms',{})[pl]=existing[pl]
-        else:
-            draft=result.get('platforms',{}).get(pl,{})
-            for key,value in fixed[pl].items():
-                if draft.get(key)!=value:raise AIUnavailable('content_recovery_visual_or_evidence_changed')
-            if draft.get('hashtags')!=existing[pl].get('hashtags'):raise AIUnavailable('content_recovery_hashtags_changed')
-    validate_editor(result,validation_data)
-    used=set(validation_data['recent_copy_openings'])
-    for pl,draft in result['platforms'].items():
-        opening=copy_opening(draft['body'])
-        if pl in targets and opening and opening in used:raise AIUnavailable('repeated_copy_opening')
-        if opening:used.add(opening)
-    for pl in targets:
-        body=result['platforms'][pl]['body']
-        if internal.search(result['platforms'][pl]['title']+'\n'+body) or re.match(r'^这组图片',body.strip()):raise AIUnavailable('final_copy_internal_language')
+    def validate_copy(result):
+        if result.get('selected_project')!=pid:raise AIUnavailable('content_recovery_project_changed')
+        for pl in existing:
+            if pl not in targets:result.setdefault('platforms',{})[pl]=existing[pl]
+            else:
+                draft=result.get('platforms',{}).get(pl,{})
+                for key,value in fixed[pl].items():
+                    if draft.get(key)!=value:raise AIUnavailable('content_recovery_visual_or_evidence_changed')
+                if draft.get('hashtags')!=existing[pl].get('hashtags'):raise AIUnavailable('content_recovery_hashtags_changed')
+        validate_editor(result,validation_data)
+        used=set(validation_data['recent_copy_openings'])
+        for pl,draft in result['platforms'].items():
+            opening=copy_opening(draft['body'])
+            if pl in targets and opening and opening in used:raise AIUnavailable('repeated_copy_opening')
+            if opening:used.add(opening)
+        for pl in targets:
+            body=result['platforms'][pl]['body']
+            if internal.search(result['platforms'][pl]['title']+'\n'+body) or re.match(r'^这组图片',body.strip()):raise AIUnavailable('final_copy_internal_language')
+    for attempt in range(2):
+        retry_note=' Previous response had invalid confidence; return confidence as a JSON number from 0 to 1.' if attempt else ''
+        result,call_ids=resume_call(adapter,'editor','main',data_note,now,prompt+retry_note,force_regenerate=bool(attempt));calls+=call_ids
+        try:validate_copy(result);break
+        except AIUnavailable as exc:
+            if attempt or str(exc)!='invalid_confidence':raise
     progress.update(stage='review',last_successful_stage='compose')
     review_assets=[a for a in candidate['assets'] if a['id'] in union]
     review_images=visuals(app,dict(candidate,assets=review_assets),10)
@@ -294,6 +298,13 @@ def recover_content(app,pid,now):
     return {'project_id':pid,'content_id':cid,'status':'production_complete','decision_id':decision_id,
             'review':final_review,'call_ids':calls,'recomposed_platforms':sorted(targets),
             'reviewed_platforms':['douyin','xiaohongshu'],'rights_status':{pl:app.publish_rights_status(pid,pl)['status'] for pl in ('douyin','xiaohongshu')}}
+
+def selected_visual_analysis(value,asset_ids):
+    if isinstance(value,str):
+        try:value=json.loads(value)
+        except json.JSONDecodeError:return []
+    if not isinstance(value,list):return []
+    return [row for row in value if isinstance(row,dict) and row.get('asset_id') in asset_ids]
 
 def execute(root):
     if os.environ.get('SIX_PROJECT_PERIOD_BUDGET_25')!='1':raise ValueError('production_budget_authorization_required')
