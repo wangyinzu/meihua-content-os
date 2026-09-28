@@ -108,6 +108,27 @@ def visuals(app, project, limit):
     return blocks
 
 
+def review_visuals(app, project, limit):
+    """Validate the full selected set, then show every image in one numbered overview."""
+    import io
+    from PIL import Image,ImageDraw
+    blocks=visuals(app,project,limit)
+    images=[blocks[i+1] for i in range(0,len(blocks),2)]
+    columns=4;tile=512;rows=(len(images)+columns-1)//columns
+    sheet=Image.new('RGB',(columns*tile,rows*tile),'white');draw=ImageDraw.Draw(sheet);labels=[]
+    for index,block in enumerate(images,1):
+        raw=base64.b64decode(block['image_url'].split(',',1)[1])
+        with Image.open(io.BytesIO(raw)) as source:
+            thumb=source.convert('RGB');thumb.thumbnail((480,480),Image.Resampling.LANCZOS)
+        x=((index-1)%columns)*tile+(tile-thumb.width)//2;y=((index-1)//columns)*tile+(tile-thumb.height)//2
+        sheet.paste(thumb,(x,y));draw.rectangle((x,y,x+thumb.width-1,y+thumb.height-1),outline='gray',width=2)
+        draw.rectangle((x+6,y+6,x+38,y+38),fill='white');draw.text((x+15,y+12),str(index),fill='black')
+        labels.append(f'{index}: {blocks[(index-1)*2]["text"].removeprefix("Asset ID: ")}')
+    output=io.BytesIO();sheet.save(output,format='PNG',optimize=True)
+    return [{'type':'input_text','text':'Numbered contact sheet: '+ '; '.join(labels)},
+            {'type':'input_image','image_url':'data:image/png;base64,'+base64.b64encode(output.getvalue()).decode(),'detail':'high'}]
+
+
 def validate_editor(result, data):
     if not isinstance(result.get('reason'),str) or not isinstance(result.get('risks'),list):raise AIUnavailable('invalid_decision')
     if type(result.get('confidence')) not in (int,float) or not 0<=result['confidence']<=1:raise AIUnavailable('invalid_confidence')

@@ -1,9 +1,15 @@
 import unittest
 import tempfile
+import base64
+import hashlib
+import io
+import json
 from unittest.mock import patch
 from pathlib import Path
+from PIL import Image
 
 from ai_decision import validate_editor
+from ai_decision import review_visuals
 from six_project_production import REVIEW_INSTRUCTION,durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,retain_nine_visual_assets,review_payload,selected_visual_analysis,transfer
 from fixtures import init_mock
 
@@ -31,6 +37,23 @@ class SixProjectProductionTests(unittest.TestCase):
         self.assertEqual(selected_visual_analysis('legacy plain-text visual notes',ids),[])
         rows=[{'asset_id':'a1','observation':'visible detail'},{'asset_id':'other','observation':'unselected'}]
         self.assertEqual(selected_visual_analysis(__import__('json').dumps(rows),ids),[rows[0]])
+
+    def test_review_visuals_sends_one_hash_checked_contact_sheet_for_all_nine_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);(root/'media').mkdir();rows=[];assets=[]
+            for i in range(9):
+                asset_id=f'asset-{i}';path=root/'media'/f'{i}.png'
+                Image.new('RGB',(32,24),(i*20,40,90)).save(path);raw=path.read_bytes()
+                rows.append({'id':asset_id,'data':{'path':f'media/{i}.png'}})
+                assets.append({'id':asset_id,'sha256':hashlib.sha256(raw).hexdigest()})
+            class App:
+                def __init__(self):self.root=root
+                def rows(self,table):return rows if table=='assets' else []
+            blocks=review_visuals(App(),{'assets':assets},10)
+            self.assertEqual([x['type'] for x in blocks],['input_text','input_image'])
+            self.assertTrue(all(f'asset-{i}' in blocks[0]['text'] for i in range(9)))
+            raw=base64.b64decode(blocks[1]['image_url'].split(',',1)[1])
+            with Image.open(io.BytesIO(raw)) as sheet:self.assertEqual(sheet.size,(2048,1536))
 
     def test_one_rejected_visual_is_excluded_only_when_nine_remain(self):
         candidate={'assets':[{'id':f'a{i}'} for i in range(10)]}

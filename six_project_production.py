@@ -193,7 +193,7 @@ def produce(app,pid,now,auto_approve=True,automated=False):
 
 def recover_content(app,pid,now):
     """Rewrite only invalid existing platform copy; retain slot, assets, order and history."""
-    from ai_decision import copy_opening, save_decision, validate_editor, POLICY
+    from ai_decision import copy_opening, review_visuals, save_decision, validate_editor, POLICY
     from learning import context as learning_context, version_definition
     from nine_image_ai import REVIEW_INSTRUCTION, blocking_review_issues, combine_reviews, review_payload, resume_call
     progress=app.production_progress={'stage':'asset_restore','last_successful_stage':None}
@@ -264,8 +264,8 @@ def recover_content(app,pid,now):
             else:
                 draft=result.get('platforms',{}).get(pl,{})
                 for key,value in fixed[pl].items():
-                    if draft.get(key)!=value:raise AIUnavailable('content_recovery_visual_or_evidence_changed')
-                if draft.get('hashtags')!=existing[pl].get('hashtags'):raise AIUnavailable('content_recovery_hashtags_changed')
+                    draft[key]=value
+                draft['hashtags']=existing[pl].get('hashtags',[])
         validate_editor(result,validation_data)
         used=set(validation_data['recent_copy_openings'])
         for pl,draft in result['platforms'].items():
@@ -283,7 +283,7 @@ def recover_content(app,pid,now):
             if attempt or str(exc)!='invalid_confidence':raise
     progress.update(stage='review',last_successful_stage='compose')
     review_assets=[a for a in candidate['assets'] if a['id'] in union]
-    review_images=visuals(app,dict(candidate,assets=review_assets),10)
+    review_images=review_visuals(app,dict(candidate,assets=review_assets),10)
     review_result,review_ids=resume_call(adapter,'review','main',review_payload(result,review_assets),now,REVIEW_INSTRUCTION,review_images,critical=True);calls+=review_ids
     result['independent_review']=combine_reviews([review_result],union)
     progress.update(stage='decision_persistence',last_successful_stage='review')
