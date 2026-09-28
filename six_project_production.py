@@ -276,6 +276,10 @@ def recover_content(app,pid,now):
             body=result['platforms'][pl]['body']
             if internal.search(result['platforms'][pl]['title']+'\n'+body) or re.match(r'^这组图片',body.strip()):raise AIUnavailable('final_copy_internal_language')
     retry_guidance={'invalid_confidence':'Return confidence as a JSON number from 0 to 1.',
+                    'invalid_decision':'Return all required top-level fields with the required JSON types.',
+                    'two_platforms_required':'Return both douyin and xiaohongshu draft objects.',
+                    'invalid_draft':'Return each platform draft as a JSON object.',
+                    'missing_draft_field':'Include non-empty title, body, attribution, and source_url strings for both drafts.',
                     'internal_source_language_in_final_copy':'Remove all source-page titles, URLs, and internal production wording from title and body.',
                     'generic_copy_opening':'Rewrite the body with a project-specific opening; do not begin with “这组图片”.',
                     'repeated_copy_opening':'Use a distinct opening not found in the supplied recent openings.'}
