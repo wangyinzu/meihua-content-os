@@ -7,10 +7,10 @@ from content_os import digest,dump,utcnow
 from fixtures import init_mock
 from live_ai_dry_run import PreparationRuntime
 from persistence import GitHubBranchStore,export_state
-from public_assets import collect as discover
+from public_assets import collect as discover,PublicClient,checkpoint_path
 from durable_assets import GitHubReleaseStore,sync_qualified
 from architecture_source_registry import active_source_urls
-from six_project_production import durable_candidates,project_identity,recent_production_identity_keys,transfer,produce
+from six_project_production import durable_candidates,project_identity,produced_project_identity_keys,transfer,produce
 
 TZ=ZoneInfo('Asia/Shanghai')
 TERMINAL=('needs_approval','ready_to_publish','rights_pending','production_complete')
@@ -106,10 +106,10 @@ def create_plan(app,project_ids,now,plan_id=None):
         if not row:raise ValueError('weekly_plan_missing')
         start=date.fromisoformat(row['week_start']);ident=plan_id
     else:start=next_monday(now);ident='week-'+start.isoformat()
-    recent=recent_production_identity_keys(app,now);project_rows={p['id']:p for p in app.rows('projects')};selected=[];seen=set()
+    produced=produced_project_identity_keys(app);project_rows={p['id']:p for p in app.rows('projects')};selected=[];seen=set()
     for pid in project_ids:
         keys=project_identity(project_rows[pid]) if pid in project_rows else {'project:'+pid}
-        if keys & (recent|seen):continue
+        if keys & (produced|seen):continue
         selected.append(pid);seen.update(keys)
         if len(selected)==14:break
     if len(selected)<14:raise ValueError(f'insufficient_unique_inventory:{len(selected)}/14')
@@ -122,7 +122,31 @@ def create_plan(app,project_ids,now,plan_id=None):
         app.event('weekly_plan_created',{'plan_id':ident,'week_start':start.isoformat(),'slots':14,'timezone':'Asia/Shanghai'})
     return ident
 
-def create_manual_batch(root,request_id,week_start,allow_reuse=False):
+def replenish_unique_candidates(public,app,now):
+    collection=public.config.get('public_collection',{})
+    collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,daily_download_mb=96)
+    public.config['public_collection']=collection
+    public.config_path.write_text(json.dumps(public.config,ensure_ascii=False),encoding='utf-8')
+    client=PublicClient(min(96,collection['daily_download_mb'])*1024**2)
+    qualified=durable_candidates(public,history_app=app,now=now)
+    store=None;synced=set()
+    while len(qualified)<14 and len(public.rows('projects'))<min(30,collection.get('max_inventory_projects',30)) \
+            and client.requests<client.MAX_REQUESTS and client.bytes<client.budget:
+        report=discover(public,client=client,force=False)
+        candidate_ids=set(report.get('inventory',{}).get('candidate_project_ids',[]))
+        new_ids=candidate_ids-synced
+        if new_ids:
+            store=store or GitHubReleaseStore()
+            sync_qualified(public,store,new_ids);synced.update(new_ids)
+        updated=durable_candidates(public,history_app=app,now=now)
+        checkpoint=json.loads(checkpoint_path(public).read_text(encoding='utf-8')) if checkpoint_path(public).exists() else {}
+        if len(updated)>=14:return updated
+        if not any(checkpoint.get('pending',{}).values()) and len(updated)<=len(qualified):
+            qualified=updated;break
+        qualified=updated
+    return qualified
+
+def create_manual_batch(root,request_id,week_start):
     if not re.fullmatch(r'[a-f0-9-]{16,80}',request_id or ''):raise ValueError('invalid_manual_batch_request')
     try:start=date.fromisoformat(week_start)
     except (TypeError,ValueError):raise ValueError('invalid_manual_batch_week_start') from None
@@ -133,30 +157,44 @@ def create_manual_batch(root,request_id,week_start,allow_reuse=False):
         prior=app.db.execute('SELECT plan_id FROM manual_weekly_batches WHERE request_id=?',(request_id,)).fetchone()
         if prior:return {'state':'already_created','plan_id':prior['plan_id'],'week_start':week_start}
         now=datetime.now(timezone.utc)
-        unique=durable_candidates(app,history_app=app,now=now)
-        projects=durable_candidates(app,history_app=app,now=now,allow_reuse=allow_reuse)
+        projects=durable_candidates(app,history_app=app,now=now)
+        if len(projects)<14:
+            public=init_mock(root/'public_test',base=Path(__file__).parent,count=0)
+            try:
+                existing_candidates=set(projects)
+                discovered=replenish_unique_candidates(public,app,now)
+                project_rows={p['id']:p for p in app.rows('projects')}
+                for p in public.rows('projects'):project_rows.setdefault(p['id'],p)
+                selected=[];seen=set()
+                for pid in projects+discovered:
+                    keys=project_identity(project_rows[pid]) if pid in project_rows else {'project:'+pid}
+                    if keys&seen:continue
+                    seen.update(keys);selected.append(pid)
+                projects=selected
+                if len(projects)>=14:
+                    for pid in projects[:14]:
+                        if pid not in existing_candidates:transfer(public,app,pid)
+                    projects=durable_candidates(app,history_app=app,now=now)
+            finally:public.close()
         ident=f'week-{week_start}-batch-{digest(request_id)[:12]}'
-        recent=recent_production_identity_keys(app,now)
-        project_rows={p['id']:p for p in app.rows('projects')}
-        reused={pid for pid in projects if project_identity(project_rows[pid]) & recent}
         with app.db:
             state='producing' if len(projects)>=14 else 'insufficient_unique_inventory'
-            error=None if state=='producing' else f'{len(unique)} unique candidates; {len(projects)} available with reuse'
+            missing=max(0,14-len(projects))
+            error=None if state=='producing' else f'{len(projects)} unique projects available; 14 required; missing {missing}'
             app.db.execute('INSERT INTO weekly_plans VALUES(?,?,?,?,14,0,0,?,?,?)',
                            (ident,start.isoformat(),'Asia/Shanghai',state,utcnow(),utcnow(),error))
             app.db.execute('INSERT INTO manual_weekly_batches VALUES(?,?)',(ident,request_id))
             if state=='producing':
                 for i,pid in enumerate(projects[:14]):
                     day=(start+timedelta(days=i if i<7 else i-7)).isoformat()
-                    app.db.execute('INSERT INTO weekly_slots(plan_id,day,role,content_id,project_id,status,ordinal,reused) VALUES(?,?,?,?,?,?,?,?)',
-                                   (ident,day,'primary' if i<7 else 'backup',None,pid,'pending',i,int(pid in reused)))
+                    app.db.execute('INSERT INTO weekly_slots(plan_id,day,role,content_id,project_id,status,ordinal) VALUES(?,?,?,?,?,?,?)',
+                                   (ident,day,'primary' if i<7 else 'backup',None,pid,'pending',i))
             app.event('weekly_plan_created' if state=='producing' else 'weekly_batch_blocked',{'plan_id':ident,'week_start':week_start,'slots':14 if state=='producing' else 0,
-                                             'timezone':'Asia/Shanghai','batch_type':'manual','allow_reuse':bool(allow_reuse),
+                                             'timezone':'Asia/Shanghai','batch_type':'manual',
                                              'state':state,
-                                             'unique_candidates':len(unique),'reused_projects':len(reused) if allow_reuse else 0})
+                                             'unique_candidates':len(projects),'missing_unique_projects':missing})
         return {'state':state,'plan_id':ident,'week_start':week_start,'qualified':len(projects),
-                'unique_candidates':len(unique),'slots':14 if state=='producing' else 0,
-                'reused_projects':len(reused) if state=='producing' else 0}
+                'unique_candidates':len(projects),'missing':missing,'slots':14 if state=='producing' else 0}
     finally:app.close()
 
 def create_supply_checkpoint(app,now):
@@ -176,23 +214,14 @@ def supply(root,now=None,force=False,inventory_only=False):
         if not current:
             if not force and now.astimezone(TZ).weekday()!=SUPPLY_WEEKDAY:return {'state':'not_due'}
             if not inventory_only:create_supply_checkpoint(app,now)
-        qualified=durable_candidates(public,history_app=app,now=now)
-        if len(qualified)<14:
-            collection=public.config.get('public_collection',{})
-            collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,daily_download_mb=96)
-            public.config['public_collection']=collection
-            public.config_path.write_text(json.dumps(public.config,ensure_ascii=False),encoding='utf-8')
-            report=discover(public,force=False)
-            new_candidates=set(report.get('inventory',{}).get('candidate_project_ids',[]))
-            if new_candidates:sync_qualified(public,GitHubReleaseStore(),new_candidates)
-            qualified=durable_candidates(public,history_app=app,now=now)
+        qualified=replenish_unique_candidates(public,app,now)
         if len(qualified)<14:
             ident=current['id'] if current else 'week-'+next_monday(now).isoformat()
             with app.db:
-                app.db.execute('UPDATE weekly_plans SET state="insufficient_unique_inventory",updated_at=?,error=? WHERE id=?',
-                               (utcnow(),f'{len(qualified)} unique candidates; 14 required',ident))
-                app.event('weekly_supply_insufficient',{'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14})
-            return {'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14}
+                missing=max(0,14-len(qualified));error=f'{len(qualified)} unique projects available; 14 required; missing {missing}'
+                app.db.execute('UPDATE weekly_plans SET state="insufficient_unique_inventory",updated_at=?,error=? WHERE id=?',(utcnow(),error,ident))
+                app.event('weekly_supply_insufficient',{'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14,'missing':missing})
+            return {'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14,'missing':missing,'error':error}
         if inventory_only:
             if current:
                 with app.db:app.db.execute('UPDATE weekly_plans SET state="supply_complete",updated_at=?,error=NULL WHERE id=?',(utcnow(),current['id']))
@@ -318,11 +347,11 @@ def execute(root,force=False,manual_run=False):
     GitHubBranchStore().save(export_state(root));return result
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute','create-manual-batch']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');p.add_argument('--request-id');p.add_argument('--week-start');p.add_argument('--allow-reuse',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute','create-manual-batch']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');p.add_argument('--request-id');p.add_argument('--week-start');a=p.parse_args()
     numbers=[int(x) for x in a.slot_numbers.split(',')] if a.slot_numbers else None
     if a.command=='create-manual-batch':
         if not a.request_id or not a.week_start:raise SystemExit('manual_batch_request_required')
-        result=create_manual_batch(a.root,a.request_id,a.week_start,allow_reuse=a.allow_reuse)
+        result=create_manual_batch(a.root,a.request_id,a.week_start)
         GitHubBranchStore().save(export_state(a.root))
     else:result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run,content_recovery=a.content_recovery) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
     print(json.dumps(result,ensure_ascii=False))

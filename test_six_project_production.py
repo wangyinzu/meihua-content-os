@@ -185,7 +185,7 @@ class SixProjectProductionTests(unittest.TestCase):
         for left,right,label in cases:
             with self.subTest(identity=label):self.assertTrue(project_identity(left)&project_identity(right))
 
-    def test_durable_candidates_exclude_recent_content_but_allow_explicit_reuse(self):
+    def test_durable_candidates_permanently_exclude_projects_in_content_inventory(self):
         import sqlite3
         class Projects:
             def __init__(self,projects,assets):self.projects=projects;self.assets=assets
@@ -196,8 +196,8 @@ class SixProjectProductionTests(unittest.TestCase):
             def __init__(self):
                 self.db=sqlite3.connect(':memory:');self.db.row_factory=sqlite3.Row
                 self.db.executescript('CREATE TABLE weekly_plans(id,updated_at,started_at,week_start); CREATE TABLE weekly_slots(plan_id,project_id,status,content_id);')
-                self.db.execute("INSERT INTO weekly_plans VALUES('old','2026-09-28T00:00:00+00:00','2026-09-28T00:00:00+00:00','2026-09-28')")
-                self.db.execute("INSERT INTO weekly_slots VALUES('old','old','production_complete','content-old')");self.db.commit()
+                self.db.execute("INSERT INTO weekly_plans VALUES('old','2026-07-01T00:00:00+00:00','2026-07-01T00:00:00+00:00','2026-06-29')")
+                self.db.execute("INSERT INTO weekly_slots VALUES('old','old','production_complete',NULL)");self.db.commit()
             def rows(self,table):return [{'id':'old','data':{'name':'Eleven 50','source':'https://www.example.com/project'}}]
         assets=[{'id':f'a{i}','project_id':'new','data':{'durable_store':'private_github_release_v1','path':f'media/{i}.jpg'}} for i in range(9)]
         candidates=Projects([{'id':'new','data':{'name':'eleven-50','source':'https://example.com/project/'}}],assets)
@@ -205,9 +205,8 @@ class SixProjectProductionTests(unittest.TestCase):
         from datetime import datetime,timezone
         now=datetime(2026,9,28,tzinfo=timezone.utc)
         self.assertEqual(durable_candidates(candidates,history_app=history,now=now),[])
-        self.assertEqual(durable_candidates(candidates,history_app=history,now=now,allow_reuse=True),['new'])
-        history.db.execute("UPDATE weekly_plans SET updated_at='2026-07-01T00:00:00+00:00'");history.db.commit()
-        self.assertEqual(durable_candidates(candidates,history_app=history,now=now),['new'])
+        history.db.execute("UPDATE weekly_plans SET updated_at='2026-01-01T00:00:00+00:00'");history.db.commit()
+        self.assertEqual(durable_candidates(candidates,history_app=history,now=now),[])
 
     def test_existing_project_restores_before_nine_image_assessment(self):
         assets=[{'id':f'a{i}','project_id':'villa','data':{'durable_store':'private_github_release_v1'}} for i in range(9)]

@@ -17,7 +17,6 @@ from ai_guardrails import GuardBlocked
 
 CAPS={'daily_cost':25,'weekly_cost':25,'dry_run_total_cost':25}
 
-RECENT_PRODUCTION_WEEKS=8
 CONTENT_STATUSES=('production_complete','rights_pending','needs_approval','ready_to_publish')
 
 def project_identity(project):
@@ -41,24 +40,16 @@ def project_identity(project):
             if name:keys.add('name:'+name)
     return keys
 
-def recent_production_identity_keys(history_app,now=None):
-    now=now or datetime.now(timezone.utc);cutoff=now.timestamp()-RECENT_PRODUCTION_WEEKS*7*24*60*60
+def produced_project_identity_keys(history_app):
     projects={p['id']:p for p in history_app.rows('projects')}
-    plans={p['id']:dict(p) for p in history_app.db.execute('SELECT * FROM weekly_plans')}
     keys=set()
     for slot in (dict(s) for s in history_app.db.execute('SELECT * FROM weekly_slots')):
-        if slot.get('status') not in CONTENT_STATUSES or not slot.get('content_id'):continue
-        plan=plans.get(slot.get('plan_id'),{});stamp=plan.get('updated_at') or plan.get('started_at') or plan.get('week_start')
-        try:
-            produced=datetime.fromisoformat(stamp.replace('Z','+00:00'))
-            if produced.tzinfo is None:produced=produced.replace(tzinfo=timezone.utc)
-            recent=produced.timestamp()>=cutoff
-        except (AttributeError,TypeError,ValueError):recent=True
+        if slot.get('status') not in CONTENT_STATUSES:continue
         project=projects.get(slot.get('project_id'))
-        if recent and project:keys.update(project_identity(project))
+        if project:keys.update(project_identity(project))
     return keys
 
-def durable_candidates(app,history_app=None,now=None,allow_reuse=False):
+def durable_candidates(app,history_app=None,now=None):
     qualified=[]
     from public_assets import canonical
     restrictions=app.setting('source_restrictions') or {}
@@ -74,14 +65,14 @@ def durable_candidates(app,history_app=None,now=None,allow_reuse=False):
         # transfer() restores bytes and repeats the full assessment before AI.
         if not restricted and facts and len(assets)>=9:qualified.append(project['id'])
     if history_app is None:return qualified
-    recent=recent_production_identity_keys(history_app,now);projects={p['id']:p for p in app.rows('projects')}
-    unique=[];reused=[];seen=set()
+    produced=produced_project_identity_keys(history_app);projects={p['id']:p for p in app.rows('projects')}
+    unique=[];seen=set()
     for pid in qualified:
         keys=project_identity(projects[pid])
-        if keys & seen:continue
+        if keys & (produced|seen):continue
         seen.update(keys)
-        (reused if keys & recent else unique).append(pid)
-    return unique+reused if allow_reuse else unique
+        unique.append(pid)
+    return unique
 
 def transfer(public,app,pid):
     project=next(p for p in public.rows('projects') if p['id']==pid)
