@@ -75,6 +75,19 @@ class WorkflowTest(unittest.TestCase):
         self.os.add_revision(self.cid,'xiaohongshu',xhs|{'platform_visual_override':True})
         self.assertEqual(self.os.visual_package(self.cid)['platform_overrides']['xiaohongshu']['image_order'],list(reversed(ids)))
 
+    def test_final_shared_visual_package_can_be_narrowed_before_platform_revision_persistence(self):
+        current=self.os.visual_package(self.cid)
+        ids=current['asset_ids'][:9]
+        package={'asset_ids':ids,'image_order':ids,'cover_asset':ids[0],'platform_overrides':{}}
+        self.os.finalize_visual_package(self.cid,package)
+        for platform in ('douyin','xiaohongshu'):
+            draft=self.os.latest(self.cid,platform)['data']
+            draft.update(asset_ids=ids,image_order=ids,cover_asset=ids[0])
+            self.os.add_revision(self.cid,platform,draft)
+        self.assertEqual(self.os.visual_package(self.cid),package)
+        self.assertEqual(self.os.latest(self.cid,'douyin')['data']['asset_ids'],ids)
+        self.assertEqual(self.os.latest(self.cid,'xiaohongshu')['data']['asset_ids'],ids)
+
     def test_no_watermark_is_not_permission(self):
         self.assertTrue(all(a['data']['watermark']=='none_observed' for a in self.os.rows('assets')))
         self.assertEqual(self.os.review(self.cid,'douyin')['rights_status'],'rights_pending')

@@ -228,6 +228,7 @@ def produce(app,pid,now,auto_approve=True,automated=False):
     progress['stage']='content_revision_persistence'
     project=next(p for p in app.rows('projects') if p['id']==pid);project['data']['template']=copy_variants(result['platforms'])
     with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(dump(project['data']),pid))
+    app.finalize_visual_package(cid,result['visual_package'])
     for platform,draft in result['platforms'].items():app.add_revision(cid,platform,draft)
     progress.update(stage='final_review',last_successful_stage='content_revision_persistence')
     review={p:app.review(cid,p) for p in ('douyin','xiaohongshu')}

@@ -139,6 +139,19 @@ class OS:
                 overrides[platform].setdefault('image_order',overrides[platform]['asset_ids'])
         return package|{'platform_overrides':overrides}
 
+    def finalize_visual_package(self, cid, package):
+        current=self.visual_package(cid)
+        ids=package.get('asset_ids')
+        order=package.get('image_order') or ids
+        if (not current or not isinstance(ids,list) or not ids or len(ids)!=len(set(ids))
+                or not isinstance(order,list) or len(order)!=len(ids) or set(order)!=set(ids)
+                or package.get('cover_asset') not in ids
+                or not set(ids).issubset(current.get('asset_ids',[]))):
+            raise ValueError('invalid_final_visual_package')
+        package={**package,'image_order':order}
+        with self.db:
+            self.db.execute('INSERT INTO content_visual_packages VALUES(?,?,?) ON CONFLICT(content_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at',(cid,dump(package),utcnow()))
+
     def add_revision(self, cid, platform, payload):
         if platform not in PLATFORMS:
             raise ValueError('unknown platform')
