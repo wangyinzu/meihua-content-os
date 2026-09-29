@@ -187,10 +187,10 @@ class Runtime(OS):
             if any(x['fact_id'] not in facts or not facts[x['fact_id']].get('verified') or facts[x['fact_id']].get('value') != x['text'] for x in obs):
                 self.notify('facts:'+project_id, 'error', '项目观察缺乏已核验事实，停止生成：'+project_id)
                 return None
+            ids = self.select_assets(project_id, PLATFORMS[0])
+            if not ids: return None
             templates = {}
             for platform in PLATFORMS:
-                ids = self.select_assets(project_id, platform)
-                if not ids: return None
                 body = '关于空间与视线的关系。\n' + '\n'.join(x['text'] for x in obs[:2]) if platform == 'douyin' else '这组空间可以从以下细节阅读。\n\n' + '\n\n'.join(f'{i+1}. {x["text"]}' for i,x in enumerate(obs))
                 templates[platform] = {'rule_version': self.setting('active_rule'), 'title': p['title'], 'body': body,
                     'attribution': p['attribution'], 'source_url': p['source'], 'hashtags': ['建筑','室内设计','空间美学','设计','装修'],
@@ -200,6 +200,21 @@ class Runtime(OS):
             with self.db:
                 self.db.execute('UPDATE projects SET data=? WHERE id=?', (dump(p), project_id))
                 self.event('templates_composed', {'project_id': project_id, 'basis': 'verified_observations'})
+        templates = p.get('template') or {}
+        canonical = templates.get(PLATFORMS[0], {})
+        ids = canonical.get('asset_ids')
+        if ids and canonical.get('cover_asset') in ids:
+            changed = False
+            for platform, draft in templates.items():
+                if platform == PLATFORMS[0] or draft.get('platform_visual_override'):
+                    continue
+                for key, value in (('asset_ids', ids), ('cover_asset', canonical['cover_asset']), ('image_order', ids)):
+                    if draft.get(key) != value:
+                        draft[key] = value
+                        changed = True
+            if changed:
+                with self.db:
+                    self.db.execute('UPDATE projects SET data=? WHERE id=?', (dump(p), project_id))
         cid=super().generate(project_id,content_id)
         if cid and self.environment=='mock' and p.get('public_collection'):
             for platform,payload in p['template'].items():self.add_revision(cid,platform,payload)

@@ -133,6 +133,78 @@ class SixProjectProductionTests(unittest.TestCase):
         self.assertEqual(initialize_production_content(app,'p'),'MH-P')
         self.assertEqual(app.revisions,{'douyin':{'title':'d'},'xiaohongshu':{'title':'x'}})
 
+    def test_manual_and_auto_slot_initialization_select_one_shared_visual_package(self):
+        from datetime import datetime,timezone
+        with tempfile.TemporaryDirectory() as directory:
+            app=init_mock(Path(directory)/'live_ai',base=Path.cwd(),count=2)
+            try:
+                for pid,plan_id,automated in (('mock-01','week-2026-09-28-batch-test',False),
+                                              ('mock-02','week-2026-09-28',True)):
+                    ids=[a['id'] for a in app.rows('assets') if a['project_id']==pid]
+                    app.weekly_slot_context={'plan_id':plan_id,'day':'2026-09-28','role':'primary'}
+                    with patch.object(app,'select_assets',side_effect=lambda project,platform: ids if platform=='douyin' else list(reversed(ids))) as select, \
+                         patch('six_project_production.prepare_existing'), \
+                         patch('six_project_production.decision_valid',return_value=True), \
+                         patch('six_project_production.ResponsesAdapter',side_effect=AssertionError('AI must not be called')):
+                        result=produce(app,pid,datetime.now(timezone.utc),auto_approve=False,automated=automated)
+                    self.assertEqual(result['status'],'production_complete')
+                    self.assertEqual(select.call_count,1)
+                    drafts={pl:app.latest(result['content_id'],pl)['data'] for pl in ('douyin','xiaohongshu')}
+                    for field in ('asset_ids','cover_asset'):
+                        self.assertEqual(drafts['douyin'].get(field),drafts['xiaohongshu'].get(field),field)
+                    self.assertEqual(drafts['douyin']['asset_ids'],ids)
+                    self.assertEqual(drafts['douyin']['cover_asset'],ids[0])
+                    self.assertEqual(app.visual_package(result['content_id'])['image_order'],ids)
+            finally:app.close()
+
+    def test_existing_platform_templates_are_normalized_to_their_shared_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app=init_mock(Path(directory)/'live_ai',base=Path.cwd(),count=1)
+            try:
+                app.generate('mock-01','template-base')
+                project=next(p['data'] for p in app.rows('projects') if p['id']=='mock-01')
+                ids=project['template']['douyin']['asset_ids']
+                project['template']['xiaohongshu'].update(asset_ids=list(reversed(ids)),
+                    cover_asset=ids[-1],image_order=list(reversed(ids)))
+                with app.db:app.db.execute('UPDATE projects SET data=? WHERE id=?',(json.dumps(project),'mock-01'))
+                cid=app.generate('mock-01','legacy-template-slot')
+                drafts={pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')}
+                self.assertEqual(drafts['douyin']['asset_ids'],drafts['xiaohongshu']['asset_ids'])
+                self.assertEqual(drafts['douyin']['cover_asset'],drafts['xiaohongshu']['cover_asset'])
+                self.assertEqual(app.visual_package(cid)['image_order'],ids)
+            finally:app.close()
+
+    def test_recovery_keeps_existing_shared_visual_package_without_reselecting(self):
+        import json
+        from datetime import datetime,timezone
+        from six_project_production import recover_content
+        with tempfile.TemporaryDirectory() as directory:
+            app=init_mock(Path(directory)/'live_ai',base=Path.cwd(),count=1)
+            try:
+                from model_adapter import schema
+                schema(app)
+                cid=app.generate('mock-01','recovery-content')
+                drafts={pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')}
+                ids=drafts['douyin']['asset_ids']
+                result={'selected_project':'mock-01','platforms':drafts,'independent_review':
+                        {'approved':True,'issues':[],'reviewed_asset_ids':ids}}
+                with app.db:
+                    app.db.execute('INSERT INTO ai_decisions VALUES(?,?,?,?,?,?,?,?)',
+                        ('recovery-test',datetime.now(timezone.utc).isoformat(),'production','daily','input',
+                         json.dumps({'project_evidence':{'mock-01':'verified'}}),json.dumps(result),json.dumps(['completed-call'])))
+                app.weekly_slot_context={'content_id':cid}
+                with patch('six_project_production.prepare_existing'), \
+                     patch('six_project_production.production_candidate',return_value={'assets':[{'id':x} for x in ids]}), \
+                     patch('nine_image_ai.blocking_review_issues',return_value=[]), \
+                     patch.object(app,'select_assets',side_effect=AssertionError('Recovery must reuse existing visuals')):
+                    recovered=recover_content(app,'mock-01',datetime.now(timezone.utc))
+                self.assertEqual(recovered['status'],'production_complete')
+                current={pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')}
+                for field in ('asset_ids','cover_asset'):
+                    self.assertEqual(current['douyin'].get(field),current['xiaohongshu'].get(field),field)
+                self.assertEqual(app.visual_package(cid)['image_order'],ids)
+            finally:app.close()
+
     def test_weekly_slots_get_immutable_content_ids(self):
         with tempfile.TemporaryDirectory() as directory:
             app=init_mock(Path(directory)/'live_ai',base=Path.cwd(),count=1)
@@ -156,6 +228,10 @@ class SixProjectProductionTests(unittest.TestCase):
                 cid='MH-MOCK-01'
                 self.assertEqual(len(accepted),9)
                 self.assertEqual([app.latest(cid,p)['version'] for p in ('douyin','xiaohongshu')],[1,1])
+                drafts={pl:app.latest(cid,pl)['data'] for pl in ('douyin','xiaohongshu')}
+                for field in ('asset_ids','cover_asset'):
+                    self.assertEqual(drafts['douyin'].get(field),drafts['xiaohongshu'].get(field),field)
+                self.assertEqual(app.visual_package(cid)['image_order'],drafts['douyin']['asset_ids'])
             finally:
                 public.close();app.close()
 
