@@ -233,7 +233,8 @@ class WeeklyAutomationTests(unittest.TestCase):
         config=__import__('json').loads((self.root/'public_test'/'config.json').read_text(encoding='utf-8'))['public_collection']
         from architecture_source_registry import active_source_urls
         self.assertEqual(config['sources'],active_source_urls())
-        self.assertEqual((config['projects_per_run'],config['daily_download_mb']),(4,512))
+        self.assertEqual((config['projects_per_run'],config['max_inventory_projects'],config['daily_download_mb']),
+                         (4,120,2048))
 
     def test_refill_budget_allows_multiple_rounds_beyond_old_request_cap(self):
         from weekly_automation import replenish_unique_candidates
@@ -242,8 +243,9 @@ class WeeklyAutomationTests(unittest.TestCase):
         reports=[{'inventory':{'candidate_project_ids':[]}},{'inventory':{'candidate_project_ids':ids}}]
         def collect(*args,**kwargs):
             client=kwargs['client']
-            self.assertEqual(client.MAX_REQUESTS,600)
-            self.assertEqual(client.budget,512*1024**2)
+            self.assertEqual(client.MAX_REQUESTS,1800)
+            self.assertEqual(client.budget,2048*1024**2)
+            self.assertEqual(public.config['public_collection']['max_inventory_projects'],120)
             report=reports.pop(0)
             pending={'source':['next']} if not report['inventory']['candidate_project_ids'] else {}
             (public.root/'public_collection_checkpoint.json').write_text(

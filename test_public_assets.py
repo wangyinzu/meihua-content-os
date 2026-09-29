@@ -131,7 +131,18 @@ class PublicAssetTests(unittest.TestCase):
         from public_assets import PublicClient
         client=PublicClient()
         self.assertEqual(client.budget,96*1024**2)
-        self.assertEqual(client.MAX_REQUESTS,600)
+        self.assertEqual(client.MAX_REQUESTS,1800)
+
+    def test_collection_respects_bounded_refill_inventory_cap_above_default(self):
+        from public_assets import collect
+        self.app.config['public_collection']={'enabled':True,'sources':[],'max_inventory_projects':120}
+        with self.app.db:
+            for i in range(30):
+                self.app.db.execute('INSERT INTO projects VALUES(?,?)',
+                                    (f'public-{i}',json.dumps({'name':f'Project {i}','public_collection':True})))
+        report=collect(self.app)
+        self.assertEqual(report['status'],'completed')
+        self.assertEqual(len([p for p in self.app.rows('projects') if p['data'].get('public_collection')]),30)
 
     def test_incomplete_import_is_removed_after_nine_image_gate(self):
         from public_assets import _discard_incomplete_project

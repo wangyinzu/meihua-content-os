@@ -124,13 +124,14 @@ def create_plan(app,project_ids,now,plan_id=None):
 
 def replenish_unique_candidates(public,app,now,diagnostics=None):
     collection=public.config.get('public_collection',{})
-    collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,pages_per_source=12,daily_download_mb=512)
+    collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,pages_per_source=12,
+                      max_inventory_projects=120,daily_download_mb=2048)
     public.config['public_collection']=collection
     public.config_path.write_text(json.dumps(public.config,ensure_ascii=False),encoding='utf-8')
-    client=PublicClient(min(512,collection['daily_download_mb'])*1024**2)
+    client=PublicClient(min(2048,collection['daily_download_mb'])*1024**2)
     qualified=durable_candidates(public,history_app=app,now=now)
     store=None;synced=set();rounds=0;result_statuses={};image_rejections={};asset_rejections={};candidate_rejections={};skip_reasons={};round_details=[];stop_reason=None
-    while len(qualified)<14 and len(public.rows('projects'))<min(30,collection.get('max_inventory_projects',30)) \
+    while len(qualified)<14 and len(public.rows('projects'))<min(120,collection.get('max_inventory_projects',30)) \
             and client.requests<client.MAX_REQUESTS and client.bytes<client.budget:
         checkpoint_pathname=checkpoint_path(public)
         checkpoint_before=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
@@ -192,7 +193,7 @@ def replenish_unique_candidates(public,app,now,diagnostics=None):
         qualified=updated
     if stop_reason is None:
         stop_reason=('target_reached' if len(qualified)>=14 else 'project_inventory_safety_limit'
-                     if len(public.rows('projects'))>=min(30,collection.get('max_inventory_projects',30))
+                     if len(public.rows('projects'))>=min(120,collection.get('max_inventory_projects',30))
                      else 'request_safety_limit' if client.requests>=client.MAX_REQUESTS
                      else 'download_safety_limit' if client.bytes>=client.budget else 'sources_exhausted')
     if diagnostics is not None:

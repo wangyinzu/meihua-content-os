@@ -203,7 +203,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class PublicClient:
-    MAX_REQUESTS = 600
+    MAX_REQUESTS = 1800
 
     def __init__(self, budget=96*1024**2):
         self.opener=urllib.request.build_opener(NoRedirect())
@@ -489,7 +489,8 @@ def collect(app,client=None,force=False):
         sources=sources[start:]+sources[:start]
     results=[];imported=0;discovered=0;source_stats={};index_pages_scanned=0;new_candidate_urls=0
     inventory=sum(bool(p['data'].get('public_collection')) for p in app.rows('projects'))
-    if inventory>=min(30,config['max_inventory_projects']):return {'status':'inventory_limit'}
+    max_inventory=min(120,max(1,int(config.get('max_inventory_projects',30))))
+    if inventory>=max_inventory:return {'status':'inventory_limit'}
     # Refresh only short queues so repeated index scans do not consume the
     # request budget needed to fetch candidate galleries.
     for source in sources:
