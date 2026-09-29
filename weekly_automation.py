@@ -132,6 +132,8 @@ def replenish_unique_candidates(public,app,now):
     store=None;synced=set()
     while len(qualified)<14 and len(public.rows('projects'))<min(30,collection.get('max_inventory_projects',30)) \
             and client.requests<client.MAX_REQUESTS and client.bytes<client.budget:
+        checkpoint_pathname=checkpoint_path(public)
+        checkpoint_before=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
         report=discover(public,client=client,force=False)
         candidate_ids=set(report.get('inventory',{}).get('candidate_project_ids',[]))
         new_ids=candidate_ids-synced
@@ -139,9 +141,10 @@ def replenish_unique_candidates(public,app,now):
             store=store or GitHubReleaseStore()
             sync_qualified(public,store,new_ids);synced.update(new_ids)
         updated=durable_candidates(public,history_app=app,now=now)
-        checkpoint=json.loads(checkpoint_path(public).read_text(encoding='utf-8')) if checkpoint_path(public).exists() else {}
+        checkpoint=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
         if len(updated)>=14:return updated
-        if not any(checkpoint.get('pending',{}).values()) and len(updated)<=len(qualified):
+        new_processed=set(checkpoint.get('processed',[]))-set(checkpoint_before.get('processed',[]))
+        if not any(checkpoint.get('pending',{}).values()) and not new_processed and len(updated)<=len(qualified):
             qualified=updated;break
         qualified=updated
     return qualified

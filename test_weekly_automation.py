@@ -256,6 +256,36 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual(result,ids);self.assertEqual(discover.call_count,2)
         sync.assert_called_once_with(public,release_store.return_value,set(ids))
 
+    def test_discovery_does_not_treat_newly_processed_sources_as_exhausted(self):
+        from weekly_automation import replenish_unique_candidates
+        public=init_mock(self.root/'public_test',base=Path(__file__).parent,count=0)
+        ids=[f'new-{i}' for i in range(14)]
+        reports=[{'inventory':{'candidate_project_ids':[]}},{'inventory':{'candidate_project_ids':ids}}]
+        def collect(*args,**kwargs):
+            report=reports.pop(0)
+            checkpoint={'processed':['https://source.example/project-a'],'pending':{}}
+            (public.root/'public_collection_checkpoint.json').write_text(
+                __import__('json').dumps(checkpoint),encoding='utf-8')
+            return report
+        try:
+            with patch('weekly_automation.discover',side_effect=collect) as discover, \
+             patch('weekly_automation.durable_candidates',side_effect=[[],[],ids]), \
+             patch('weekly_automation.sync_qualified'), \
+             patch('weekly_automation.GitHubReleaseStore'):
+                result=replenish_unique_candidates(public,self.app,self.now)
+        finally:public.close()
+        self.assertEqual(result,ids);self.assertEqual(discover.call_count,2)
+
+    def test_discovery_stops_when_no_candidates_pending_or_new_source_urls_remain(self):
+        from weekly_automation import replenish_unique_candidates
+        public=init_mock(self.root/'public_test',base=Path(__file__).parent,count=0)
+        try:
+            with patch('weekly_automation.discover',return_value={'inventory':{'candidate_project_ids':[]}}) as discover, \
+             patch('weekly_automation.durable_candidates',return_value=[]):
+                result=replenish_unique_candidates(public,self.app,self.now)
+        finally:public.close()
+        self.assertEqual(result,[]);self.assertEqual(discover.call_count,1)
+
     def test_auto_supply_uses_live_history_and_records_insufficient_unique_inventory(self):
         self.app.close();seen=[]
         def no_unique(candidates,history_app=None,now=None):
