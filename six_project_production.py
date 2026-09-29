@@ -11,7 +11,7 @@ from ai_decision import context,visuals,validate_editor,save_decision,decision_v
 from image_policy import assess,migrate
 from durable_assets import restore_missing
 from persistence import GitHubBranchStore,export_state
-from nine_image_ai import batches,combine_reviews,resume_call,review_payload,VISUAL_PROMPT,REVIEW_INSTRUCTION
+from nine_image_ai import batches,blocking_review_issues,combine_reviews,resume_call,review_payload,VISUAL_PROMPT,REVIEW_INSTRUCTION
 from fixtures import init_mock
 from ai_guardrails import GuardBlocked
 

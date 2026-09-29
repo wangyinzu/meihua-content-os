@@ -140,10 +140,12 @@ class BoundedVisualTests(unittest.TestCase):
 
     def test_per_copy_review_schema_is_normalized_without_weakening_checks(self):
         from nine_image_ai import combine_reviews
+        from six_project_production import blocking_review_issues as production_blocking_review_issues
         from model_adapter import AIUnavailable
         copies={'copies':[{'copy_id':'copy_1','approved':True,'issues':[],'reviewed_asset_ids':['a'],'confidence':.9},
                           {'copy_id':'copy_2','approved':True,'issues':[],'reviewed_asset_ids':['a'],'confidence':.8}]}
         self.assertEqual(combine_reviews([copies],['a'])['reviewed_asset_ids'],['a'])
+        self.assertEqual(production_blocking_review_issues(copies),[])
         mismatch={'copies':[dict(copies['copies'][0],issues=[{'category':'image_text_mismatch','message':'contradiction','asset_ids':['a']}]),
                             copies['copies'][1]]}
         with self.assertRaisesRegex(AIUnavailable,'independent_review_not_passed'):
