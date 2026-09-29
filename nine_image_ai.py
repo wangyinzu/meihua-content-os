@@ -29,7 +29,39 @@ def check_visual(result,ids):
     return rows
 
 
+def normalize_review(review):
+    if not isinstance(review,dict):raise AIUnavailable('invalid_independent_review')
+    if 'copies' not in review:
+        copies=None
+    else:
+        copies=review.get('copies')
+    if copies is not None:
+        if not isinstance(copies,list) or [x.get('copy_id') for x in copies if isinstance(x,dict)]!=['copy_1','copy_2'] or len(copies)!=2:
+            raise AIUnavailable('invalid_independent_review')
+        covered=[];issues=[];confidences=[];approved=[]
+        for copy in copies:
+            if type(copy.get('approved')) is not bool or not isinstance(copy.get('issues'),list):
+                raise AIUnavailable('invalid_independent_review')
+            if any(not isinstance(issue,dict) or not isinstance(issue.get('category'),str) for issue in copy['issues']):
+                raise AIUnavailable('invalid_independent_review')
+            if copy['approved'] is False and not copy['issues']:
+                raise AIUnavailable('invalid_independent_review')
+            ids=copy.get('reviewed_asset_ids')
+            if not isinstance(ids,list) or any(not isinstance(x,str) for x in ids):
+                raise AIUnavailable('independent_review_coverage_missing')
+            if len(ids)!=len(set(ids)):raise AIUnavailable('independent_review_coverage_mismatch')
+            covered.append(ids)
+            issues.extend(dict(issue,copy_id=copy['copy_id']) for issue in copy['issues'])
+            approved.append(copy['approved'])
+            if type(copy.get('confidence')) in (int,float):confidences.append(copy['confidence'])
+        if set(covered[0])!=set(covered[1]):raise AIUnavailable('independent_review_coverage_mismatch')
+        return {'approved':all(approved),'issues':issues,'reviewed_asset_ids':covered[0],
+                'confidence':min(confidences) if confidences else 0}
+    return review
+
+
 def blocking_review_issues(review):
+    review=normalize_review(review)
     issues=review.get('issues')
     if type(review.get('approved')) is not bool or not isinstance(issues,list):raise AIUnavailable('invalid_independent_review')
     if any(not isinstance(issue,dict) or not isinstance(issue.get('category'),str) for issue in issues):
@@ -42,6 +74,7 @@ def blocking_review_issues(review):
 def combine_reviews(reviews,expected):
     covered=[]
     for r in reviews:
+        r=normalize_review(r)
         if blocking_review_issues(r):
             raise AIUnavailable('independent_review_not_passed')
         if not isinstance(r.get('reviewed_asset_ids'),list):raise AIUnavailable('independent_review_coverage_missing')

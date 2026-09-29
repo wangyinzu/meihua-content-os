@@ -138,4 +138,39 @@ class BoundedVisualTests(unittest.TestCase):
         with self.assertRaisesRegex(AIUnavailable,'independent_review_not_passed'):
             combine_reviews([review],['a'])
 
+    def test_per_copy_review_schema_is_normalized_without_weakening_checks(self):
+        from nine_image_ai import combine_reviews
+        from model_adapter import AIUnavailable
+        copies={'copies':[{'copy_id':'copy_1','approved':True,'issues':[],'reviewed_asset_ids':['a'],'confidence':.9},
+                          {'copy_id':'copy_2','approved':True,'issues':[],'reviewed_asset_ids':['a'],'confidence':.8}]}
+        self.assertEqual(combine_reviews([copies],['a'])['reviewed_asset_ids'],['a'])
+        mismatch={'copies':[dict(copies['copies'][0],issues=[{'category':'image_text_mismatch','message':'contradiction','asset_ids':['a']}]),
+                            copies['copies'][1]]}
+        with self.assertRaisesRegex(AIUnavailable,'independent_review_not_passed'):
+            combine_reviews([mismatch],['a'])
+        malformed={'copies':[copies['copies'][0],dict(copies['copies'][1],reviewed_asset_ids=[])]}
+        with self.assertRaisesRegex(AIUnavailable,'independent_review_coverage_mismatch'):
+            combine_reviews([malformed],['a'])
+
+    def test_review_recomposition_cannot_change_visual_or_evidence_fields(self):
+        from six_project_production import validate_review_recomposition,shared_visual_package
+        from model_adapter import AIUnavailable
+        ids=[f'a{i}' for i in range(9)]
+        platforms={pl:{'title':pl,'body':'original copy','attribution':'source','source_url':'https://example.com',
+                       'asset_ids':ids.copy(),'image_order':ids.copy(),'cover_asset':ids[0],
+                       'fact_ids':['f'],'platform':pl,'rule_version':'v1','hashtags':['建筑']}
+                   for pl in ('douyin','xiaohongshu')}
+        package=shared_visual_package(platforms)
+        data={'eligible_projects':[{'id':'p','assets':[{'id':x} for x in ids],'facts':[{'id':'f'}],
+                                    'templates':{pl:{'rule_version':'v1','attribution':'source','source_url':'https://example.com'} for pl in platforms}}]}
+        revised={'selected_project':'p','reason':'reviewed','risks':[],'confidence':.8,
+                 'platforms':{pl:{**draft,'title':'revised','body':'revised copy'} for pl,draft in platforms.items()}}
+        validate_review_recomposition(revised,platforms,package,'p',data)
+        self.assertEqual(revised['visual_package'],package)
+        changed={'selected_project':'p','reason':'reviewed','risks':[],'confidence':.8,
+                 'platforms':{pl:{**draft,'title':'revised','body':'revised copy'} for pl,draft in platforms.items()}}
+        changed['platforms']['douyin']['cover_asset']=ids[1]
+        with self.assertRaisesRegex(AIUnavailable,'review_recompose_changed_locked_fields'):
+            validate_review_recomposition(changed,platforms,package,'p',data)
+
 if __name__=='__main__':unittest.main()
