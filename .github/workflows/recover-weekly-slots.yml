@@ -20,6 +20,11 @@ on:
         description: Comma-separated existing slot ordinals (1-14)
         required: true
         type: string
+      continue_pending_slots:
+        description: Continue existing pending slots after the selected recovery succeeds
+        required: false
+        default: false
+        type: boolean
       request_id:
         description: Authenticated Control Center owner request
         required: false
@@ -97,7 +102,7 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python cloud_v1.py restore --root runtime
       - name: Regression before recovery
-        run: python -m unittest test_weekly_automation test_ai_guardrails test_budget_resume test_image_policy test_six_project_production
+        run: python -m unittest test_content_os test_weekly_automation test_ai_guardrails test_budget_resume test_image_policy test_six_project_production
       - name: Migrate token budget and validate selected checkpoint slots
         id: validate
         env:
@@ -163,6 +168,7 @@ jobs:
           path.write_text(dump(config),encoding='utf-8')
           PY
       - name: Recover only selected existing slots
+        id: recover
         env:
           RECOVERY_PLAN_ID: ${{ steps.authorize.outputs.plan_id }}
           RECOVERY_SLOT_NUMBERS: ${{ steps.validate.outputs.numbers }}
@@ -171,7 +177,40 @@ jobs:
         run: |
           args=()
           if [ "$CONTENT_RECOVERY_ENABLED" = "true" ]; then args+=(--content-recovery); fi
-          python weekly_automation.py run --root runtime --recovery "${args[@]}" --plan-id "$RECOVERY_PLAN_ID" --slot-numbers "$RECOVERY_SLOT_NUMBERS"
+          python weekly_automation.py run --root runtime --recovery "${args[@]}" --plan-id "$RECOVERY_PLAN_ID" --slot-numbers "$RECOVERY_SLOT_NUMBERS" | tee recovery-result.json
+      - name: Continue pending slots in the same batch after smoke succeeds
+        if: ${{ inputs.continue_pending_slots == true && steps.recover.outcome == 'success' }}
+        env:
+          PLAN_ID: ${{ steps.authorize.outputs.plan_id }}
+          RECOVERY_SLOT_NUMBERS: ${{ steps.validate.outputs.numbers }}
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
+          MEIHUA_MANUAL_RUN_ENABLED: 'true'
+        run: |
+          python - <<'PY'
+          import json,os,sqlite3
+          from pathlib import Path
+          result=json.loads(Path('recovery-result.json').read_text(encoding='utf-8'))
+          if os.environ['RECOVERY_SLOT_NUMBERS']!='1' or result.get('completed')!=1 or result.get('failed')!=0 or len(result.get('results',[]))!=1 or result['results'][0].get('status')!='production_complete':
+              raise SystemExit('smoke_slot_must_succeed_before_continuing_pending_slots')
+          db=sqlite3.connect('runtime/live_ai/content.sqlite');db.row_factory=sqlite3.Row
+          plan=db.execute('SELECT state FROM weekly_plans WHERE id=?',(os.environ['PLAN_ID'],)).fetchone()
+          slots=db.execute('SELECT ordinal,status FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(os.environ['PLAN_ID'],)).fetchall()
+          control=json.loads(Path('runtime/live_ai/config.json').read_text(encoding='utf-8'))
+          db.close()
+          if (not plan or plan['state']!='producing' or len(slots)!=14
+              or slots[0]['status']!='production_complete'
+              or any(row['status']!='pending' for row in slots[1:])
+              or control.get('publishing_disabled') is not True):
+              raise SystemExit('existing_batch_pending_slots_not_safe_to_continue')
+          PY
+          python weekly_automation.py run --root runtime --manual-run --plan-id "$PLAN_ID" --slot-numbers 2,3,4,5,6,7,8,9,10,11,12,13,14 | tee remaining-result.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          result=json.loads(Path('remaining-result.json').read_text(encoding='utf-8'))
+          if (result.get('state'),result.get('completed'),result.get('failed'))!=('production_complete',14,0):
+              raise SystemExit('remaining_existing_slots_not_complete')
+          PY
       - name: Persist final checkpoint
         if: always()
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
