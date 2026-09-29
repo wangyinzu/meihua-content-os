@@ -131,7 +131,7 @@ class PublicAssetTests(unittest.TestCase):
         from public_assets import PublicClient
         client=PublicClient()
         self.assertEqual(client.budget,96*1024**2)
-        self.assertEqual(client.MAX_REQUESTS,120)
+        self.assertEqual(client.MAX_REQUESTS,600)
 
     def test_incomplete_import_is_removed_after_nine_image_gate(self):
         from public_assets import _discard_incomplete_project

@@ -124,10 +124,10 @@ def create_plan(app,project_ids,now,plan_id=None):
 
 def replenish_unique_candidates(public,app,now,diagnostics=None):
     collection=public.config.get('public_collection',{})
-    collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,pages_per_source=12,daily_download_mb=96)
+    collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,pages_per_source=12,daily_download_mb=512)
     public.config['public_collection']=collection
     public.config_path.write_text(json.dumps(public.config,ensure_ascii=False),encoding='utf-8')
-    client=PublicClient(min(96,collection['daily_download_mb'])*1024**2)
+    client=PublicClient(min(512,collection['daily_download_mb'])*1024**2)
     qualified=durable_candidates(public,history_app=app,now=now)
     store=None;synced=set();rounds=0;result_statuses={};image_rejections={};asset_rejections={};candidate_rejections={};skip_reasons={};round_details=[];stop_reason=None
     while len(qualified)<14 and len(public.rows('projects'))<min(30,collection.get('max_inventory_projects',30)) \
@@ -145,8 +145,13 @@ def replenish_unique_candidates(public,app,now,diagnostics=None):
                 reason=result.get('reason','unknown')
                 skip_reasons[reason]=skip_reasons.get(reason,0)+1
                 round_skips[reason]=round_skips.get(reason,0)+1
-            if result.get('reason') and result.get('status') not in ('imported','skipped') \
-                    and result.get('candidate_state')!='rejected_insufficient_images':
+            if result.get('candidate_state')=='rejected_insufficient_images':
+                check=result.get('image_check') or {}
+                reason=(result.get('reason') or
+                        f"effective_image_count_{check.get('effective_count',result.get('discovered_images',0))}_below_9")
+                candidate_rejections[reason]=candidate_rejections.get(reason,0)+1
+                round_candidate_rejections[reason]=round_candidate_rejections.get(reason,0)+1
+            elif result.get('reason') and result.get('status') not in ('imported','skipped'):
                 reason=result['reason']
                 candidate_rejections[reason]=candidate_rejections.get(reason,0)+1
                 round_candidate_rejections[reason]=round_candidate_rejections.get(reason,0)+1
@@ -161,10 +166,6 @@ def replenish_unique_candidates(public,app,now,diagnostics=None):
                 reason=rejected.get('reason','unknown')
                 image_rejections[reason]=image_rejections.get(reason,0)+1
                 round_rejections[reason]=round_rejections.get(reason,0)+1
-            if result.get('candidate_state')=='rejected_insufficient_images' and not result.get('image_check'):
-                reason=result.get('reason') or f"project_page_exposes_{result.get('discovered_images',0)}_images"
-                candidate_rejections[reason]=candidate_rejections.get(reason,0)+1
-                round_candidate_rejections[reason]=round_candidate_rejections.get(reason,0)+1
         candidate_ids=set(report.get('inventory',{}).get('candidate_project_ids',[]))
         new_ids=candidate_ids-synced
         if new_ids:

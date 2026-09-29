@@ -203,7 +203,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class PublicClient:
-    MAX_REQUESTS = 120
+    MAX_REQUESTS = 600
 
     def __init__(self, budget=96*1024**2):
         self.opener=urllib.request.build_opener(NoRedirect())
