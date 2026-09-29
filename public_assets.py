@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 import urllib.robotparser
+import uuid
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
@@ -94,7 +95,8 @@ def restrict_source(app, source, reason, evidence):
 
 class HTMLSourceAdapter:
     """Each site may replace discovery/parsing without changing storage or gates."""
-    def discover(self,client,url,limit):return discover(client,url,limit)
+    def discover(self,client,url,limit,pages=4,index_queue=None,index_visited=None):
+        return discover(client,url,limit,pages,index_queue,index_visited)
     def parse(self,url,html):return Page(url,html)
 
 
@@ -206,6 +208,7 @@ class PublicClient:
     def __init__(self, budget=96*1024**2):
         self.opener=urllib.request.build_opener(NoRedirect())
         self.robots={};self.bytes=0;self.budget=budget;self.requests=0;self.last={}
+        self.discovery_session_id=uuid.uuid4().hex
 
     def raw(self,url,limit):
         for _ in range(4):
@@ -311,13 +314,14 @@ def _index_link(link,host):
     return bool(re.search(r'/(?:projects?|works?|architecture|portfolio|category|page)(?:/|$)',path) or
                 re.search(r'(?:^|[?&])(?:page|paged)=\d+',u.query))
 
-def discover(client,url,limit):
-    """Bounded same-origin crawl of project indexes, categories and pagination."""
-    queue=[url];visited=set();projects=[];host=urlsplit(url).netloc
-    while queue and len(visited)<4 and len(projects)<limit:
+def discover(client,url,limit,pages=4,index_queue=None,index_visited=None):
+    """Bounded same-origin crawl; unfinished pagination resumes next batch."""
+    page_limit=max(1,int(pages));queue=list(index_queue or ([url] if not index_visited else []))
+    visited=set(index_visited or ());projects=[];host=urlsplit(url).netloc;queue_limit=page_limit*3;scanned=0
+    while queue and scanned<page_limit and len(projects)<limit:
         current=queue.pop(0);key=urlunsplit((*urlsplit(current)[:3],urlsplit(current).query,''))
         if key in visited:continue
-        visited.add(key)
+        visited.add(key);scanned+=1
         final,kind,raw=client.get(current)
         if kind not in ('text/html','application/xhtml+xml'):continue
         page=Page(final,raw.decode('utf-8','replace'))
@@ -325,25 +329,37 @@ def discover(client,url,limit):
             if _project_link(link,host):
                 c=canonical(link)
                 if c not in projects:projects.append(c)
-            elif _index_link(link,host) and link not in queue and len(queue)<12:
+            elif _index_link(link,host) and link not in queue and len(queue)<queue_limit:
                 queue.append(link)
         for link in page.next_pages:
-            if urlsplit(link).netloc==host and link not in queue:queue.append(link)
+            if urlsplit(link).netloc==host and link not in visited and link not in queue and len(queue)<queue_limit:
+                queue.append(link)
         if not projects and page.images and current==url:projects.append(canonical(final))
+    if index_queue is not None:index_queue[:]=queue
+    if index_visited is not None:index_visited[:]=sorted(visited)
     return projects[:limit]
+
+
+def safe_discovery_reason(exc):
+    if isinstance(exc,urllib.error.HTTPError):return f'http_{exc.code}'
+    if isinstance(exc,urllib.error.URLError):return f'url_error_{type(exc.reason).__name__.lower()}'
+    message=' '.join(str(exc).split())
+    if re.fullmatch(r'[A-Za-z0-9_ -]{1,100}',message):return message
+    return type(exc).__name__
 
 
 def ingest(app,client,url,config):
     if app.environment not in ('mock','production'):raise ValueError('public_collection_environment_unsupported')
     source=canonical(url)
-    if source in (app.setting('source_restrictions') or {}):return {'status':'restricted_source','source':source}
+    restriction_record=(app.setting('source_restrictions') or {}).get(source)
+    if restriction_record:return {'status':'restricted_source','source':source,'reason':restriction_record.get('reason','source_restricted')}
     final,kind,raw=client.get(url)
     if kind not in ('text/html','application/xhtml+xml'):raise ValueError('not_html')
     page=source_adapter(final).parse(final,raw.decode('utf-8','replace'))
     restriction=RESTRICTIONS.search(' '.join(page.text))
     if restriction:
         restrict_source(app,source,'explicit_prohibition',restriction.group(0))
-        return {'status':'restricted_source','source':source}
+        return {'status':'restricted_source','source':source,'reason':'explicit_prohibition'}
     for row in app.rows('projects'):
         if canonical(row['data'].get('source',''))==source and row['data'].get('public_collection') and not config.get('replenish'):
             return {'status':'duplicate_project','project_id':row['id']}
@@ -356,11 +372,13 @@ def ingest(app,client,url,config):
         from image_policy import assess
         known=assess(app,[a for a in app.rows('assets') if a['project_id']==pid],pid)
         if known['effective_count']>=len(set(page.images)):
-            return {'status':'insufficient_project_complete_known_views','project_id':pid,'source':source,'discovered_images':len(set(page.images))}
+            return {'status':'insufficient_project_complete_known_views','project_id':pid,'source':source,
+                    'discovered_images':len(set(page.images)),'reason':'existing_effective_images_cover_all_discovered_views'}
     if config.get('replenish') and not existing and len(set(page.images))<9:
-        return {'status':'rejected_page_image_count','source':source,'discovered_images':len(set(page.images)),'candidate_state':'rejected_insufficient_images'}
+        return {'status':'rejected_page_image_count','source':source,'discovered_images':len(set(page.images)),
+                'candidate_state':'rejected_insufficient_images','reason':'fewer_than_9_project_images'}
     known_urls={canonical(a['data'].get('source_url','')) for a in app.rows('assets') if (app.root/a['data'].get('path','')).is_file()}
-    candidates=[];download_errors=[];seen=set();old={a['data']['sha256'] for a in app.rows('assets')}
+    candidates=[];download_errors=[];asset_rejections={};seen=set();old={a['data']['sha256'] for a in app.rows('assets')}
     failed_image_hosts={};blocked_image_hosts=set()
     for image_url in dict.fromkeys(page.images):
         if len(candidates)>=min(12,config['images_per_project']):break
@@ -370,17 +388,22 @@ def ingest(app,client,url,config):
         if canonical(image_url) in known_urls:continue
         try:
             image_final,mime,data=client.get(image_url,12_000_000)
-            if mime not in ('image/jpeg','image/png','image/webp'):continue
+            if mime not in ('image/jpeg','image/png','image/webp'):
+                asset_rejections['unsupported_media_type']=asset_rejections.get('unsupported_media_type',0)+1;continue
             sha=hashlib.sha256(data).hexdigest()
-            if sha in seen or sha in old:continue
+            if sha in seen or sha in old:
+                asset_rejections['duplicate_bytes']=asset_rejections.get('duplicate_bytes',0)+1;continue
             with Image.open(io.BytesIO(data)) as im:
                 w,h=im.size
-                if max(w,h)<config['min_long_edge'] or min(w,h)<600 or w*h>40_000_000:continue
+                if max(w,h)<config['min_long_edge'] or min(w,h)<600:
+                    asset_rejections['low_resolution']=asset_rejections.get('low_resolution',0)+1;continue
+                if w*h>40_000_000:
+                    asset_rejections['image_pixel_limit']=asset_rejections.get('image_pixel_limit',0)+1;continue
                 im.verify()
             seen.add(sha)
             candidates.append((w*h,w,h,sha,image_final,data,mime))
         except Exception as exc:
-            reason=str(exc)[:160] or type(exc).__name__
+            reason=safe_discovery_reason(exc)
             download_errors.append({'url':image_url,'reason':reason})
             # Repeated deterministic failures from one CDN must not consume the
             # entire batch. This does not bypass robots or redirects; it stops
@@ -398,7 +421,7 @@ def ingest(app,client,url,config):
         path=app.root/'media'/(sha+ext);path.parent.mkdir(exist_ok=True);path.write_bytes(data)
         ph=dhash(path)
         if any((int(ph,16)^int(other,16)).bit_count()<=3 for other in fingerprints):
-            path.unlink();continue
+            path.unlink();asset_rejections['near_duplicate_or_crop']=asset_rejections.get('near_duplicate_or_crop',0)+1;continue
         fingerprints.append(ph)
         assets.append({'id':pid+'-'+sha[:12],'project_id':pid,'data':{'path':path.relative_to(app.root).as_posix(),
             'sha256':sha,'dhash':ph,'pixels':[w,h],'source_url':image_url,'source_page':source,
@@ -407,7 +430,8 @@ def ingest(app,client,url,config):
             'asset_type':'public_web_image_unclassified','order':len(assets),'quality_score':min(95,60+w*h/200000),
             'original_bytes_preserved':True,'used':False}})
         if len(assets)>=config['images_per_project']:break
-    if not assets:return {'status':'no_new_hd_images','project_id':pid,'source':source,'download_errors':download_errors}
+    if not assets:return {'status':'no_new_hd_images','project_id':pid,'source':source,'reason':'no_new_usable_images',
+                          'asset_rejections':asset_rejections,'download_errors':download_errors}
     fid=pid+':source_page_title'
     text='公开来源页面标题：'+page.label+'。'
     project=existing['data'] if existing else {'name':page.label,'topic':'建筑作品研究','topic_family':'公开建筑作品',
@@ -439,17 +463,21 @@ def ingest(app,client,url,config):
         for a in assets:app.db.execute('INSERT OR IGNORE INTO assets VALUES(?,?,?)',(a['id'],pid,dump(a['data'])))
         app.event('public_assets_collected',{'project_id':pid,'images':len(assets),'mode':'mock_only','source':source})
     return {'status':'imported','project_id':pid,'source':source,'images':len(assets),'pixels':[a['data']['pixels'] for a in assets],
-            'download_errors':download_errors,'existing_project':bool(existing)}
+            'asset_rejections':asset_rejections,'download_errors':download_errors,'existing_project':bool(existing)}
 
 
 def collect(app,client=None,force=False):
     if app.environment not in ('mock','production'):raise ValueError('public_collection_environment_unsupported')
     config=DEFAULT|app.config.get('public_collection',{})
     config['images_per_project']=max(16,config['images_per_project'])
-    config['pages_per_source']=max(4,config['pages_per_source'])
+    config['pages_per_source']=max(1,config['pages_per_source'])
     config['replenish']=True
     if not config['enabled']:return {'status':'disabled'}
+    client=client or PublicClient(min(96,config['daily_download_mb'])*1024**2)
     checkpoint=json.loads(checkpoint_path(app).read_text(encoding='utf-8')) if checkpoint_path(app).exists() else {'processed':[],'pending':{},'batches':0}
+    session=getattr(client,'discovery_session_id','single-collect')
+    if checkpoint.get('pagination_session')!=session:
+        checkpoint.update(pagination_session=session,index_pending={},index_visited={},index_done=[])
     processed=set(checkpoint.get('processed',[]))
     _requeue_missing_active_media(app,processed,{urlsplit(s).netloc for s in active_source_urls()})
     pending={host:list(dict.fromkeys(urls)) for host,urls in checkpoint.get('pending',{}).items()}
@@ -459,8 +487,7 @@ def collect(app,client=None,force=False):
     if cursor:
         start=next((i for i,source in enumerate(sources) if urlsplit(source).netloc==cursor),0)
         sources=sources[start:]+sources[:start]
-    client=client or PublicClient(min(96,config['daily_download_mb'])*1024**2)
-    results=[];imported=0;discovered=0;source_stats={}
+    results=[];imported=0;discovered=0;source_stats={};index_pages_scanned=0;new_candidate_urls=0
     inventory=sum(bool(p['data'].get('public_collection')) for p in app.rows('projects'))
     if inventory>=min(30,config['max_inventory_projects']):return {'status':'inventory_limit'}
     # Refresh only short queues so repeated index scans do not consume the
@@ -470,13 +497,22 @@ def collect(app,client=None,force=False):
         stat=source_stats.setdefault(host,{'discovered':0,'attempted':0,'qualified':0,'skipped':0})
         queue=pending.setdefault(host,[])
         queue[:]=[url for url in queue if url not in processed]
-        if len(queue)>=2:continue
+        if len(queue)>=2 or host in checkpoint.get('index_done',[]):continue
         try:
-            found=source_adapter(source).discover(client,source,max(12,config['pages_per_source']*3))
+            adapter=source_adapter(source);index_queue=checkpoint.setdefault('index_pending',{}).setdefault(host,[])
+            index_visited=checkpoint.setdefault('index_visited',{}).setdefault(host,[]);before_pages=len(index_visited)
+            limit=max(12,config['pages_per_source']*3)
+            if type(adapter).discover is HTMLSourceAdapter.discover:
+                found=adapter.discover(client,source,limit,config['pages_per_source'],index_queue,index_visited)
+            else:found=adapter.discover(client,source,limit)
+            index_pages_scanned+=max(0,len(index_visited)-before_pages)
+            stat['index_pages_scanned']=stat.get('index_pages_scanned',0)+max(0,len(index_visited)-before_pages)
             stat['discovered']+=len(found);discovered+=len(found)
-            queue.extend(canonical(url) for url in found if canonical(url) not in processed and canonical(url) not in queue)
+            additions=[canonical(url) for url in found if canonical(url) not in processed and canonical(url) not in queue]
+            new_candidate_urls+=len(additions);queue.extend(additions)
+            if not index_queue:checkpoint.setdefault('index_done',[]).append(host)
         except Exception as e:
-            stat['skipped']+=1;results.append({'source':source,'status':'skipped','reason':str(e)[:160] or type(e).__name__})
+            stat['skipped']+=1;results.append({'source':source,'stage':'index_discovery','status':'skipped','reason':safe_discovery_reason(e)})
     # Attempt candidates round-robin across sources. A maximum of two from one
     # source per batch preserves diversity while the durable pending queues let
     # later batches continue without rediscovery or duplicate downloads.
@@ -508,8 +544,8 @@ def collect(app,client=None,force=False):
                         else:_discard_incomplete_project(app,result['project_id'])
                         result['discarded_after_gate']=True
             except Exception as e:
-                reason=str(e)[:160] or type(e).__name__
-                stat['skipped']+=1;results.append({'source':url,'status':'skipped','reason':reason})
+                reason=safe_discovery_reason(e)
+                stat['skipped']+=1;results.append({'source':url,'stage':'project_ingest','status':'skipped','reason':reason})
                 # Keep this candidate queued, but let the next source use the
                 # budget first so a large gallery cannot starve the rest.
                 if 'budget_exhausted' in reason:
@@ -531,6 +567,8 @@ def collect(app,client=None,force=False):
     checkpoint_path(app).write_text(json.dumps(checkpoint,ensure_ascii=False,indent=2),encoding='utf-8')
     report={'status':'completed','environment':app.environment,'results':results,'network_bytes':client.bytes,'real_publication_allowed':False,
             'inventory':inventory_status(app),'batch':checkpoint['batches'],'discovered_projects':discovered,
+            'new_candidate_urls':new_candidate_urls,'source_pages_scanned':index_pages_scanned,
+            'source_pages_pending':sum(len(urls) for urls in checkpoint.get('index_pending',{}).values()),
             'new_candidates_attempted':sum(s['attempted'] for s in source_stats.values()),'source_stats':source_stats}
     (app.root/'public_collection_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     with app.db:app.event('public_collection_cycle',report)

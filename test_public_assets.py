@@ -73,6 +73,18 @@ class PublicAssetTests(unittest.TestCase):
                 return url,'text/html',b'<a href="/projects/first-house">First</a><a rel="next" href="/projects/page/2">Next</a>'
         self.assertEqual(discover(Client(),'https://example.com/projects',10),[
             'https://example.com/projects/first-house','https://example.com/projects/second-house'])
+    def test_discovery_respects_page_limit_and_preserves_unvisited_pages(self):
+        class Client:
+            def get(self,url,limit=0):
+                page=int(url.rsplit('/',1)[-1]) if '/page/' in url else 1
+                link=f'<a href="/projects/page/{page+1}" rel="next">Next</a>' if page<5 else '<a href="/projects/fifth-house">Fifth</a>'
+                return url,'text/html',link.encode()
+        pages=[];visited=[]
+        self.assertEqual(discover(Client(),'https://example.com/projects',10,2,pages,visited),[])
+        self.assertEqual(len(visited),2);self.assertTrue(pages)
+        found=discover(Client(),'https://example.com/projects',10,5,pages,visited)
+        self.assertEqual(found,['https://example.com/projects/fifth-house'])
+        self.assertEqual(len(visited),5);self.assertFalse(pages)
     def test_site_adapters_recognize_project_routes(self):
         class Client:
             def get(self,url,limit=0):
@@ -191,6 +203,40 @@ class PublicAssetTests(unittest.TestCase):
         checkpoint=json.loads((self.app.root/'public_collection_checkpoint.json').read_text())
         self.assertEqual(len(checkpoint['processed']),4)
         self.assertFalse(checkpoint['pending'])
+    def test_collection_resumes_unvisited_source_pages(self):
+        self.app.config['public_collection']={'enabled':True,'sources':['https://one.example/projects'],
+            'pages_per_source':1,'projects_per_run':4,'images_per_project':16}
+        class Client:
+            bytes=0
+            def __init__(self):self.calls=[]
+            def get(self,url,limit=0):
+                self.calls.append(url)
+                if url.endswith('/projects'):
+                    body='<a href="/projects/first-house">First</a><a rel="next" href="/projects/page/2">Next</a>'
+                elif url.endswith('/page/2'):
+                    body='<a href="/projects/second-house">Second</a>'
+                else:body='<h1>House</h1>'
+                return url,'text/html',body.encode()
+        client=Client()
+        first=collect(self.app,client)
+        second=collect(self.app,client)
+        self.assertEqual(first['source_pages_pending'],1)
+        self.assertIn('https://one.example/projects/page/2',client.calls)
+        self.assertEqual(second['source_pages_pending'],0)
+        self.assertEqual(second['discovered_projects'],1)
+    def test_collection_records_specific_reasons_for_skipped_sources_and_projects(self):
+        self.app.config['public_collection']={'enabled':True,'sources':['https://one.example/projects','https://two.example/projects'],
+            'pages_per_source':1,'projects_per_run':4,'images_per_project':16}
+        class Client:
+            bytes=0
+            def get(self,url,limit=0):
+                if url=='https://one.example/projects':raise ValueError('robots_disallow')
+                if url=='https://two.example/projects':return url,'text/html',b'<a href="/projects/blocked-house">Blocked</a>'
+                raise ValueError('cross_origin_redirect_requires_direct_source')
+        report=collect(self.app,Client())
+        self.assertEqual([(r['stage'],r['status'],r['reason']) for r in report['results']],
+                         [('index_discovery','skipped','robots_disallow'),
+                          ('project_ingest','skipped','cross_origin_redirect_requires_direct_source')])
     def test_budget_exhaustion_advances_cursor_after_preserving_candidate(self):
         self.app.config['public_collection']={'enabled':True,'sources':['https://one.example/projects','https://two.example/projects'],
             'pages_per_source':1,'projects_per_run':1,'images_per_project':16}

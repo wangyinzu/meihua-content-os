@@ -124,24 +124,47 @@ def create_plan(app,project_ids,now,plan_id=None):
 
 def replenish_unique_candidates(public,app,now,diagnostics=None):
     collection=public.config.get('public_collection',{})
-    collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,daily_download_mb=96)
+    collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,pages_per_source=12,daily_download_mb=96)
     public.config['public_collection']=collection
     public.config_path.write_text(json.dumps(public.config,ensure_ascii=False),encoding='utf-8')
     client=PublicClient(min(96,collection['daily_download_mb'])*1024**2)
     qualified=durable_candidates(public,history_app=app,now=now)
-    store=None;synced=set();rounds=0;result_statuses={};image_rejections={}
+    store=None;synced=set();rounds=0;result_statuses={};image_rejections={};asset_rejections={};candidate_rejections={};skip_reasons={};round_details=[];stop_reason=None
     while len(qualified)<14 and len(public.rows('projects'))<min(30,collection.get('max_inventory_projects',30)) \
             and client.requests<client.MAX_REQUESTS and client.bytes<client.budget:
         checkpoint_pathname=checkpoint_path(public)
         checkpoint_before=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
         report=discover(public,client=client,force=False)
         rounds+=1
+        round_statuses={};round_rejections={};round_assets={};round_candidate_rejections={};round_skips={}
         for result in report.get('results',[]):
             status=result.get('candidate_state') or result.get('status','unknown')
             result_statuses[status]=result_statuses.get(status,0)+1
+            round_statuses[status]=round_statuses.get(status,0)+1
+            if result.get('status')=='skipped':
+                reason=result.get('reason','unknown')
+                skip_reasons[reason]=skip_reasons.get(reason,0)+1
+                round_skips[reason]=round_skips.get(reason,0)+1
+            if result.get('reason') and result.get('status') not in ('imported','skipped') \
+                    and result.get('candidate_state')!='rejected_insufficient_images':
+                reason=result['reason']
+                candidate_rejections[reason]=candidate_rejections.get(reason,0)+1
+                round_candidate_rejections[reason]=round_candidate_rejections.get(reason,0)+1
+            for reason,count in result.get('asset_rejections',{}).items():
+                asset_rejections[reason]=asset_rejections.get(reason,0)+count
+                round_assets[reason]=round_assets.get(reason,0)+count
+            for error in result.get('download_errors',[]):
+                reason='download_'+error.get('reason','unknown')
+                asset_rejections[reason]=asset_rejections.get(reason,0)+1
+                round_assets[reason]=round_assets.get(reason,0)+1
             for rejected in result.get('image_check',{}).get('rejected',[]):
                 reason=rejected.get('reason','unknown')
                 image_rejections[reason]=image_rejections.get(reason,0)+1
+                round_rejections[reason]=round_rejections.get(reason,0)+1
+            if result.get('candidate_state')=='rejected_insufficient_images' and not result.get('image_check'):
+                reason=result.get('reason') or f"project_page_exposes_{result.get('discovered_images',0)}_images"
+                candidate_rejections[reason]=candidate_rejections.get(reason,0)+1
+                round_candidate_rejections[reason]=round_candidate_rejections.get(reason,0)+1
         candidate_ids=set(report.get('inventory',{}).get('candidate_project_ids',[]))
         new_ids=candidate_ids-synced
         if new_ids:
@@ -149,15 +172,35 @@ def replenish_unique_candidates(public,app,now,diagnostics=None):
             sync_qualified(public,store,new_ids);synced.update(new_ids)
         updated=durable_candidates(public,history_app=app,now=now)
         checkpoint=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
+        round_details.append({'round':rounds,'project_urls_found':report.get('new_candidate_urls',0),
+                              'source_pages_scanned':report.get('source_pages_scanned',0),
+                              'source_pages_pending':report.get('source_pages_pending',0),
+                              'candidates_attempted':report.get('new_candidates_attempted',0),
+                              'unique_eligible':len(updated),'statuses':round_statuses,
+                              'image_rejections':round_rejections,'candidate_rejections':round_candidate_rejections,
+                              'asset_rejections':round_assets,'skipped_reasons':round_skips,
+                              'sources':report.get('source_stats',{})})
         if len(updated)>=14:
-            qualified=updated;break
+            qualified=updated;stop_reason='target_reached';break
         new_processed=set(checkpoint.get('processed',[]))-set(checkpoint_before.get('processed',[]))
-        if not any(checkpoint.get('pending',{}).values()) and not new_processed and len(updated)<=len(qualified):
-            qualified=updated;break
+        if report.get('status')=='inventory_limit':
+            qualified=updated;stop_reason='inventory_safety_limit';break
+        if not any(checkpoint.get('pending',{}).values()) and not report.get('source_pages_pending') \
+                and not new_processed and len(updated)<=len(qualified):
+            qualified=updated;stop_reason='sources_exhausted';break
         qualified=updated
+    if stop_reason is None:
+        stop_reason=('target_reached' if len(qualified)>=14 else 'project_inventory_safety_limit'
+                     if len(public.rows('projects'))>=min(30,collection.get('max_inventory_projects',30))
+                     else 'request_safety_limit' if client.requests>=client.MAX_REQUESTS
+                     else 'download_safety_limit' if client.bytes>=client.budget else 'sources_exhausted')
     if diagnostics is not None:
         diagnostics.update(rounds=rounds,qualified=len(qualified),missing=max(0,14-len(qualified)),
-                           result_statuses=result_statuses,image_rejections=image_rejections)
+                           stop_reason=stop_reason,round_details=round_details,result_statuses=result_statuses,
+                           candidate_rejections=candidate_rejections,image_rejections=image_rejections,
+                           asset_rejections=asset_rejections,
+                           skipped_reasons=skip_reasons,
+                           requests=client.requests,download_bytes=client.bytes)
     return qualified
 
 def create_manual_batch(root,request_id,week_start):
