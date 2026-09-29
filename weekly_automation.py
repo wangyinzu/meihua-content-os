@@ -154,8 +154,13 @@ def create_manual_batch(root,request_id,week_start):
     root=Path(root);app=PreparationRuntime(root/'live_ai')
     try:
         schema(app)
-        prior=app.db.execute('SELECT plan_id FROM manual_weekly_batches WHERE request_id=?',(request_id,)).fetchone()
-        if prior:return {'state':'already_created','plan_id':prior['plan_id'],'week_start':week_start}
+        prior=app.db.execute('''SELECT p.id AS plan_id,p.state,p.week_start,
+                                (SELECT COUNT(*) FROM weekly_slots s WHERE s.plan_id=p.id) AS slot_count
+                                FROM manual_weekly_batches m JOIN weekly_plans p ON p.id=m.plan_id
+                                WHERE m.request_id=?''',(request_id,)).fetchone()
+        if prior and prior['week_start']!=week_start:raise ValueError('manual_batch_request_scope_mismatch')
+        if prior and (prior['state']!='insufficient_unique_inventory' or prior['slot_count']):
+            return {'state':'already_created','plan_id':prior['plan_id'],'week_start':week_start}
         now=datetime.now(timezone.utc)
         projects=durable_candidates(app,history_app=app,now=now)
         if len(projects)<14:
@@ -176,14 +181,18 @@ def create_manual_batch(root,request_id,week_start):
                         if pid not in existing_candidates:transfer(public,app,pid)
                     projects=durable_candidates(app,history_app=app,now=now)
             finally:public.close()
-        ident=f'week-{week_start}-batch-{digest(request_id)[:12]}'
+        ident=prior['plan_id'] if prior else f'week-{week_start}-batch-{digest(request_id)[:12]}'
         with app.db:
             state='producing' if len(projects)>=14 else 'insufficient_unique_inventory'
             missing=max(0,14-len(projects))
             error=None if state=='producing' else f'{len(projects)} unique projects available; 14 required; missing {missing}'
-            app.db.execute('INSERT INTO weekly_plans VALUES(?,?,?,?,14,0,0,?,?,?)',
-                           (ident,start.isoformat(),'Asia/Shanghai',state,utcnow(),utcnow(),error))
-            app.db.execute('INSERT INTO manual_weekly_batches VALUES(?,?)',(ident,request_id))
+            if prior:
+                app.db.execute('UPDATE weekly_plans SET state=?,completed=0,failed=0,updated_at=?,error=? WHERE id=?',
+                               (state,utcnow(),error,ident))
+            else:
+                app.db.execute('INSERT INTO weekly_plans VALUES(?,?,?,?,14,0,0,?,?,?)',
+                               (ident,start.isoformat(),'Asia/Shanghai',state,utcnow(),utcnow(),error))
+                app.db.execute('INSERT INTO manual_weekly_batches VALUES(?,?)',(ident,request_id))
             if state=='producing':
                 for i,pid in enumerate(projects[:14]):
                     day=(start+timedelta(days=i if i<7 else i-7)).isoformat()

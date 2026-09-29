@@ -88,6 +88,18 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual([r['status'] for r in rows],['production_complete']+['pending']*13)
         self.assertEqual(calls,[self.ids[0]])
 
+    def test_insufficient_manual_request_retries_same_empty_batch_after_inventory_recovers(self):
+        request='dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+        with patch('weekly_automation.durable_candidates',side_effect=[[],self.ids]), \
+             patch('weekly_automation.replenish_unique_candidates',return_value=[]):
+            blocked=create_manual_batch(self.root,request,'2026-09-28')
+            resumed=create_manual_batch(self.root,request,'2026-09-28')
+        self.assertEqual(blocked['state'],'insufficient_unique_inventory')
+        self.assertEqual((resumed['state'],resumed['plan_id'],resumed['slots']),('producing',blocked['plan_id'],14))
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],1)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM manual_weekly_batches WHERE request_id=?',(request,)).fetchone()[0],1)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots WHERE plan_id=?',(blocked['plan_id'],)).fetchone()[0],14)
+
     def test_manual_batch_combines_existing_and_replenished_unique_candidates(self):
         existing=self.ids[:5];discovered=[f'new-{i}' for i in range(9)]
         with patch('weekly_automation.durable_candidates',side_effect=[existing,self.ids]), \
