@@ -167,6 +167,11 @@ def projection(root,source='cloud'):
         'usd_unknown_calls':sum(c.get('cost') is None for c in week_calls),
         'emergency_usd_cap_per_run':ai.get('emergency_usd_cap',130)}
     model_names=sorted({c['model'] for c in calls})
+    slot_updates={}
+    for e in events:
+        if e.get('kind')!='weekly_slot_updated':continue
+        d=decode(e.get('data')) or {};key=(d.get('plan_id'),d.get('day'),d.get('role'));at=e.get('created_at')
+        if key[0] and at and at>slot_updates.get(key,''):slot_updates[key]=at
     weekly=[];plan=next(iter(sorted(t.get('weekly_plans',[]),key=lambda x:(x['state'] in ('supplying','producing','recoverable'),x['week_start'],x['updated_at']),reverse=True)),None)
     if plan:
         revision={(r['content_id'],r['platform']):decode(r['data']) for r in t.get('revisions',[])}
@@ -174,7 +179,7 @@ def projection(root,source='cloud'):
         names={p['id']:p['name'] for p in projects}
         for s in sorted((x for x in t.get('weekly_slots',[]) if x['plan_id']==plan['id']),key=lambda x:(x['day'],x['role'])):
             drafts={pl:revision.get((s.get('content_id'),pl)) for pl in ('douyin','xiaohongshu')}
-            weekly.append(dict(s,project_name=names.get(s['project_id'],s['project_id']),drafts=drafts,
+            weekly.append(dict(s,updated_at=slot_updates.get((s['plan_id'],s['day'],s['role'])),project_name=names.get(s['project_id'],s['project_id']),drafts=drafts,
               reviews={pl:(review.get((s.get('content_id'),pl)) or {}).get('status') for pl in ('douyin','xiaohongshu')}))
     weekly_plan={'plan':dict(plan) if plan else None,'slots':weekly}
     candidate_count=sum(p['inventory_class']=='production_candidate_inventory' for p in projects)

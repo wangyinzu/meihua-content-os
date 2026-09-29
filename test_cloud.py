@@ -108,6 +108,21 @@ class CloudTests(unittest.TestCase):
         self.assertEqual([x['reviews']['douyin']['status'] for x in result],['passed','missing'])
         self.assertEqual(result[0]['drafts']['douyin']['body'],'Reviewed body')
         self.assertNotIn('source_url',result[0]['drafts']['douyin'])
+
+    def test_weekly_projection_timestamps_each_slot_update(self):
+        from control_center import projection
+        from weekly_automation import schema
+        schema(self.app)
+        project=self.app.rows('projects')[0]['id'];at='2026-09-28T08:20:00Z'
+        with self.app.db:
+            self.app.db.execute("INSERT INTO weekly_plans(id,week_start,timezone,state,expected,started_at,updated_at) VALUES('week-test','2026-09-28','Asia/Shanghai','producing',14,?,?)",(at,at))
+            self.app.db.execute("INSERT INTO weekly_slots(plan_id,day,role,project_id,status,ordinal) VALUES('week-test','2026-09-28','primary',?,'production_complete',0)",(project,))
+            self.app.db.execute("INSERT INTO weekly_slots(plan_id,day,role,project_id,status,ordinal) VALUES('week-test','2026-09-28','backup',?,'pending',1)",(project+'-backup',))
+            self.app.event('weekly_slot_updated',{'plan_id':'week-test','day':'2026-09-28','role':'primary','status':'production_complete'})
+        view,_=projection(self.root,'local')
+        updates={slot['role']:slot['updated_at'] for slot in view['weekly_plan']['slots']}
+        self.assertTrue(updates['primary'])
+        self.assertIsNone(updates['backup'])
     def test_checkpoint_rejects_tampered_file(self):
         path=Path(self.tmp.name)/'bad.zip'
         with zipfile.ZipFile(path,'w') as z:
