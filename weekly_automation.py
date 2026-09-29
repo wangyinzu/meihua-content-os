@@ -122,19 +122,26 @@ def create_plan(app,project_ids,now,plan_id=None):
         app.event('weekly_plan_created',{'plan_id':ident,'week_start':start.isoformat(),'slots':14,'timezone':'Asia/Shanghai'})
     return ident
 
-def replenish_unique_candidates(public,app,now):
+def replenish_unique_candidates(public,app,now,diagnostics=None):
     collection=public.config.get('public_collection',{})
     collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,daily_download_mb=96)
     public.config['public_collection']=collection
     public.config_path.write_text(json.dumps(public.config,ensure_ascii=False),encoding='utf-8')
     client=PublicClient(min(96,collection['daily_download_mb'])*1024**2)
     qualified=durable_candidates(public,history_app=app,now=now)
-    store=None;synced=set()
+    store=None;synced=set();rounds=0;result_statuses={};image_rejections={}
     while len(qualified)<14 and len(public.rows('projects'))<min(30,collection.get('max_inventory_projects',30)) \
             and client.requests<client.MAX_REQUESTS and client.bytes<client.budget:
         checkpoint_pathname=checkpoint_path(public)
         checkpoint_before=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
         report=discover(public,client=client,force=False)
+        rounds+=1
+        for result in report.get('results',[]):
+            status=result.get('candidate_state') or result.get('status','unknown')
+            result_statuses[status]=result_statuses.get(status,0)+1
+            for rejected in result.get('image_check',{}).get('rejected',[]):
+                reason=rejected.get('reason','unknown')
+                image_rejections[reason]=image_rejections.get(reason,0)+1
         candidate_ids=set(report.get('inventory',{}).get('candidate_project_ids',[]))
         new_ids=candidate_ids-synced
         if new_ids:
@@ -142,11 +149,15 @@ def replenish_unique_candidates(public,app,now):
             sync_qualified(public,store,new_ids);synced.update(new_ids)
         updated=durable_candidates(public,history_app=app,now=now)
         checkpoint=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
-        if len(updated)>=14:return updated
+        if len(updated)>=14:
+            qualified=updated;break
         new_processed=set(checkpoint.get('processed',[]))-set(checkpoint_before.get('processed',[]))
         if not any(checkpoint.get('pending',{}).values()) and not new_processed and len(updated)<=len(qualified):
             qualified=updated;break
         qualified=updated
+    if diagnostics is not None:
+        diagnostics.update(rounds=rounds,qualified=len(qualified),missing=max(0,14-len(qualified)),
+                           result_statuses=result_statuses,image_rejections=image_rejections)
     return qualified
 
 def create_manual_batch(root,request_id,week_start):
@@ -165,12 +176,12 @@ def create_manual_batch(root,request_id,week_start):
         if prior and (prior['state']!='insufficient_unique_inventory' or prior['slot_count']):
             return {'state':'already_created','plan_id':prior['plan_id'],'week_start':week_start}
         now=datetime.now(timezone.utc)
-        projects=durable_candidates(app,history_app=app,now=now)
+        projects=durable_candidates(app,history_app=app,now=now);discovery={}
         if len(projects)<14:
             public=init_mock(root/'public_test',base=Path(__file__).parent,count=0)
             try:
                 existing_candidates=set(projects)
-                discovered=replenish_unique_candidates(public,app,now)
+                discovered=replenish_unique_candidates(public,app,now,discovery)
                 project_rows={p['id']:p for p in app.rows('projects')}
                 for p in public.rows('projects'):project_rows.setdefault(p['id'],p)
                 selected=[];seen=set()
@@ -206,7 +217,8 @@ def create_manual_batch(root,request_id,week_start):
                                              'state':state,
                                              'unique_candidates':len(projects),'missing_unique_projects':missing})
         return {'state':state,'plan_id':ident,'week_start':week_start,'qualified':len(projects),
-                'unique_candidates':len(projects),'missing':missing,'slots':14 if state=='producing' else 0}
+                'unique_candidates':len(projects),'missing':missing,'slots':14 if state=='producing' else 0,
+                'discovery':discovery}
     finally:app.close()
 
 def create_supply_checkpoint(app,now):

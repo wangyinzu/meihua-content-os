@@ -260,7 +260,9 @@ class WeeklyAutomationTests(unittest.TestCase):
         from weekly_automation import replenish_unique_candidates
         public=init_mock(self.root/'public_test',base=Path(__file__).parent,count=0)
         ids=[f'new-{i}' for i in range(14)]
-        reports=[{'inventory':{'candidate_project_ids':[]}},{'inventory':{'candidate_project_ids':ids}}]
+        reports=[{'inventory':{'candidate_project_ids':[]}},{'inventory':{'candidate_project_ids':ids},
+                  'results':[{'status':'imported','candidate_state':'rejected_insufficient_images',
+                              'image_check':{'rejected':[{'reason':'low_quality'}]}}]}]
         def collect(*args,**kwargs):
             report=reports.pop(0)
             checkpoint={'processed':['https://source.example/project-a'],'pending':{}}
@@ -268,13 +270,17 @@ class WeeklyAutomationTests(unittest.TestCase):
                 __import__('json').dumps(checkpoint),encoding='utf-8')
             return report
         try:
+            diagnostics={}
             with patch('weekly_automation.discover',side_effect=collect) as discover, \
              patch('weekly_automation.durable_candidates',side_effect=[[],[],ids]), \
              patch('weekly_automation.sync_qualified'), \
              patch('weekly_automation.GitHubReleaseStore'):
-                result=replenish_unique_candidates(public,self.app,self.now)
+                result=replenish_unique_candidates(public,self.app,self.now,diagnostics)
         finally:public.close()
         self.assertEqual(result,ids);self.assertEqual(discover.call_count,2)
+        self.assertEqual(diagnostics['rounds'],2)
+        self.assertEqual(diagnostics['result_statuses'],{'rejected_insufficient_images':1})
+        self.assertEqual(diagnostics['image_rejections'],{'low_quality':1})
 
     def test_discovery_stops_when_no_candidates_pending_or_new_source_urls_remain(self):
         from weekly_automation import replenish_unique_candidates
