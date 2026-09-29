@@ -166,6 +166,8 @@ def shared_visual_package(platforms):
     base=platforms['douyin'];package={'asset_ids':list(base['asset_ids']),'image_order':list(base['asset_ids']),'cover_asset':base['cover_asset']}
     overrides={pl:{'asset_ids':list(d['asset_ids']),'image_order':list(d.get('image_order') or d['asset_ids']),'cover_asset':d['cover_asset']}
                for pl,d in platforms.items() if d.get('platform_visual_override') and d['asset_ids'] and d['cover_asset']}
+    for pl,draft in platforms.items():
+        if pl not in overrides:draft['image_order']=package['image_order']
     return {**package,'platform_overrides':overrides}
 
 def produce(app,pid,now,auto_approve=True,automated=False):

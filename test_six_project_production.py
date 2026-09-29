@@ -10,7 +10,7 @@ from PIL import Image
 
 from ai_decision import validate_editor
 from ai_decision import review_visuals
-from six_project_production import REVIEW_INSTRUCTION,durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,project_identity,retain_nine_visual_assets,review_payload,selected_visual_analysis,transfer
+from six_project_production import REVIEW_INSTRUCTION,durable_candidates,initialize_production_content,prepare_existing,production_candidate,produce,project_identity,retain_nine_visual_assets,review_payload,selected_visual_analysis,shared_visual_package,transfer
 from fixtures import init_mock
 
 
@@ -32,6 +32,16 @@ class FakeApp:
 
 
 class SixProjectProductionTests(unittest.TestCase):
+    def test_shared_visual_package_normalizes_platform_order_to_one_canonical_order(self):
+        ids=[f'a{i}' for i in range(9)]
+        platforms={pl:{'asset_ids':ids.copy(),'image_order':(ids if pl=='douyin' else list(reversed(ids))),
+                       'cover_asset':ids[0]} for pl in ('douyin','xiaohongshu')}
+        package=shared_visual_package(platforms)
+        self.assertEqual(package['image_order'],ids)
+        self.assertEqual(platforms['douyin']['image_order'],ids)
+        self.assertEqual(platforms['xiaohongshu']['image_order'],ids)
+        self.assertEqual(package['platform_overrides'],{})
+
     def test_content_recovery_ignores_legacy_text_and_filters_structured_visual_analysis(self):
         ids={'a1','a2'}
         self.assertEqual(selected_visual_analysis('legacy plain-text visual notes',ids),[])
