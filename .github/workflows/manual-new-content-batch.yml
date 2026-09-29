@@ -114,11 +114,45 @@ jobs:
           config.setdefault('reasoning_effort',{}).update(fast='medium',main='medium',reasoning='medium')
           path.write_text(dump(config),encoding='utf-8')
           PY
-      - name: Produce only this new batch
+      - name: One-slot real visual package smoke
         env:
           MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
           PLAN_ID: ${{ steps.batch.outputs.plan_id }}
-        run: python weekly_automation.py run --root runtime --manual-run --plan-id "$PLAN_ID"
+        run: |
+          python weekly_automation.py run --root runtime --manual-run --plan-id "$PLAN_ID" --slot-numbers 1 | tee smoke.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from pipeline import Runtime
+          result=json.loads(Path('smoke.json').read_text())
+          if result.get('completed')!=1 or result.get('failed')!=0 or len(result.get('results',[]))!=1 or result['results'][0].get('status')!='production_complete':
+              raise SystemExit('manual_one_slot_smoke_failed')
+          cid=result['results'][0]['content_id']
+          app=Runtime('runtime/live_ai')
+          try:
+              package=app.visual_package(cid)
+              if not package:raise SystemExit('manual_one_slot_shared_visual_package_missing')
+              visuals={k:package[k] for k in ('asset_ids','cover_asset','image_order')}
+              if len(visuals['asset_ids'])!=9 or len(set(visuals['asset_ids']))!=9 or visuals['cover_asset']!=visuals['image_order'][0]:
+                  raise SystemExit('manual_one_slot_shared_visual_package_invalid')
+              if any(any(app.latest(cid,pl)['data'].get(k)!=v for k,v in visuals.items()) for pl in ('douyin','xiaohongshu')):
+                  raise SystemExit('manual_one_slot_shared_visual_package_mismatch')
+              reviews=app.db.execute('SELECT COUNT(*) FROM reviews WHERE content_id=?',(cid,)).fetchone()[0]
+              if reviews<2:raise SystemExit('manual_one_slot_review_missing')
+              decision=app.db.execute('SELECT result FROM ai_decisions WHERE id=?',(result['results'][0]['decision_id'],)).fetchone()
+              independent=json.loads(decision['result']).get('independent_review',{}) if decision else {}
+              if independent.get('approved') is not True or not set(visuals['asset_ids']).issubset(independent.get('reviewed_asset_ids',[])):
+                  raise SystemExit('manual_one_slot_independent_review_failed')
+          finally:app.close()
+          print('verified one manual slot: '+cid+'; shared canonical visuals; both platform reviews recorded')
+          PY
+      - name: Produce remaining thirteen slots after smoke passes
+        env:
+          MEIHUA_OWNER_REQUEST_ID: ${{ steps.authorize.outputs.request_id }}
+          PLAN_ID: ${{ steps.batch.outputs.plan_id }}
+        run: |
+          python weekly_automation.py run --root runtime --manual-run --plan-id "$PLAN_ID" --slot-numbers 2,3,4,5,6,7,8,9,10,11,12,13,14 | tee batch-result.json
+          python -c "import json; r=json.load(open('batch-result.json')); assert (r.get('state'),r.get('completed'),r.get('failed'))==('production_complete',14,0), r"
       - name: Persist final batch state
         if: always() && steps.authorize.outcome == 'success'
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"

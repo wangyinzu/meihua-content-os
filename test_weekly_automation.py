@@ -72,6 +72,22 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots WHERE plan_id=?',(insufficient['plan_id'],)).fetchone()[0],0)
         self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],3)
 
+    def test_manual_batch_can_run_one_pending_slot_before_the_rest(self):
+        self.app.close()
+        with patch('weekly_automation.durable_candidates',return_value=self.ids):
+            batch=create_manual_batch(self.root,'cccccccc-cccc-4ccc-8ccc-cccccccccccc','2026-09-28')
+        calls=[]
+        def producer(app,pid,now,auto_approve,automated):
+            calls.append(pid);self.assertFalse(automated)
+            return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'production_complete'}
+        result=run(self.root,self.now,producer,persist=False,manual_run=True,plan_id=batch['plan_id'],slot_numbers=[1])
+        self.assertEqual((result['plan_id'],result['completed'],result['failed'],len(result['results'])),(batch['plan_id'],1,0,1))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai');schema(self.app)
+        rows=self.app.db.execute('SELECT status FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(batch['plan_id'],)).fetchall()
+        self.assertEqual([r['status'] for r in rows],['production_complete']+['pending']*13)
+        self.assertEqual(calls,[self.ids[0]])
+
     def test_manual_batch_combines_existing_and_replenished_unique_candidates(self):
         existing=self.ids[:5];discovered=[f'new-{i}' for i in range(9)]
         with patch('weekly_automation.durable_candidates',side_effect=[existing,self.ids]), \

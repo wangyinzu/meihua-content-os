@@ -330,7 +330,7 @@ class Runtime(OS):
         if receipt.state=='published' and job['environment']=='production':self.validate_receipt(job['platform'],receipt.external_id,receipt.url,receipt.published_at)
         data=None
         if receipt.state=='published':
-            rev=json.loads(self.db.execute('SELECT data FROM revisions WHERE content_id=? AND platform=? AND version=?',(job['content_id'],job['platform'],job['version'])).fetchone()[0])
+            rev=self.latest(job['content_id'],job['platform'])['data']
             content=self.db.execute('SELECT * FROM contents WHERE id=?',(job['content_id'],)).fetchone()
             p=next(x['data'] for x in self.rows('projects') if x['id']==content['project_id'])
             assets=[a['data'] for a in self.rows('assets') if a['id'] in rev['asset_ids']]

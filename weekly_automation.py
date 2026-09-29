@@ -272,17 +272,18 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
         if not plan:return {'state':'no_active_plan'}
         if recovery:
             if not content_recovery and (plan['id']!=plan_id or plan['state']!='recoverable'):raise ValueError('recovery_checkpoint_mismatch')
-            if not slot_numbers or len(slot_numbers)!=len(set(slot_numbers)) or any(type(n) is not int or n<1 or n>14 for n in slot_numbers):raise ValueError('invalid_recovery_slots')
+        if recovery or (manual_run and slot_numbers is not None):
+            if not slot_numbers or len(slot_numbers)!=len(set(slot_numbers)) or any(type(n) is not int or n<1 or n>14 for n in slot_numbers):raise ValueError('invalid_recovery_slots' if recovery else 'invalid_manual_slots')
             slots=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall()
             selected={n-1 for n in slot_numbers}
             by_ordinal={s['ordinal']:s for s in slots}
-            allowed=('recoverable',*TERMINAL) if content_recovery else ('recoverable',)
+            allowed=('recoverable',*TERMINAL) if content_recovery else ('recoverable',) if recovery else ('pending',)
             if len(slots)!=14 or not selected.issubset(by_ordinal) or any(by_ordinal[n]['status'] not in allowed or (content_recovery and not by_ordinal[n]['content_id']) for n in selected):
-                raise ValueError('recovery_slots_not_recoverable')
+                raise ValueError('recovery_slots_not_recoverable' if recovery else 'manual_slots_not_pending')
         else:slots=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall()
         results=[]
         for slot in slots:
-            if recovery and slot['ordinal'] not in selected:continue
+            if (recovery or (manual_run and slot_numbers is not None)) and slot['ordinal'] not in selected:continue
             if slot['status'] in TERMINAL and not content_recovery:continue
             app.weekly_slot_context={'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':slot['content_id']}
             app.content_recovery_mode=content_recovery

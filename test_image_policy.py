@@ -20,7 +20,7 @@ class NineImageTests(unittest.TestCase):
     def test_eight_images_fail_even_with_prior_approval(self):
         self.app.approve(self.cid,'douyin','MOCK_TEST')
         d=self.app.latest(self.cid,'douyin')['data'];d['asset_ids']=d['asset_ids'][:8]
-        self.app.add_revision(self.cid,'douyin',d)
+        self.app.add_revision(self.cid,'douyin',d|{'platform_visual_override':True})
         self.assertIn('image_count',self.codes())
         self.assertNotEqual(self.app.review(self.cid,'douyin',False)['status'],'needs_approval')
     def test_different_ids_same_original_do_not_count(self):
