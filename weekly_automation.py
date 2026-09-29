@@ -17,6 +17,17 @@ TERMINAL=('needs_approval','ready_to_publish','rights_pending','production_compl
 SUPPLY_WEEKDAY=3  # Thursday, datetime.weekday()
 PRODUCTION_WEEKDAYS={4,5,6}  # Friday through Sunday
 TOKEN_BUDGET_VERSION=2
+MAX_CANDIDATE_ATTEMPTS=2
+MAX_CANDIDATE_REPLACEMENTS=2
+TRANSIENT_PROVIDER_ERRORS={'TimeoutError','URLError','http_408','http_429','http_502','http_503','http_504','upstream_error'}
+HARD_BLOCKER_PREFIXES=('cloud_','outside_run_window','rate_limit_','call_limit_','daily_call_','weekly_call_','token_budget_',
+                       'emergency_usd_cap','pending_ai_','invalid_ai_','invalid_limit','invalid_budget','invalid_https_',
+                       'task_not_allowlisted','unknown_model_tier','invalid_override','manual_override','reasoning_',
+                       'upgrade_reason','visual_token_bound','unrecognized_input_block','input_token_limit',
+                       'pricing_','billing_','invalid_price','returned_usage_exceeds_token_guard',
+                       'prior_call_failed_or_unknown','required_cached_result_missing_or_changed',
+                       'shared_visual_package_mismatch','secret_echo_rejected','redirect_rejected','http_400','http_401',
+                       'http_403','http_404','http_422')
 
 def authorize_budget(root):
     path=Path(root)/'live_ai'/'ai_config.json';config=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
@@ -78,12 +89,19 @@ def schema(app):
     CREATE TABLE IF NOT EXISTS weekly_slot_failures(
       plan_id TEXT NOT NULL,day TEXT NOT NULL,role TEXT NOT NULL,project_id TEXT NOT NULL,
       stage TEXT NOT NULL,exception_type TEXT NOT NULL,message TEXT NOT NULL,
-      last_successful_stage TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(plan_id,day,role));
+      last_successful_stage TEXT,updated_at TEXT NOT NULL,
+      candidate_attempts INTEGER NOT NULL DEFAULT 0,replacement_count INTEGER NOT NULL DEFAULT 0,
+      excluded_project_ids TEXT NOT NULL DEFAULT '[]',PRIMARY KEY(plan_id,day,role));
     CREATE TABLE IF NOT EXISTS manual_weekly_batches(
       plan_id TEXT PRIMARY KEY REFERENCES weekly_plans(id),request_id TEXT NOT NULL UNIQUE);
     ''')
     if 'reused' not in {r['name'] for r in app.db.execute('PRAGMA table_info(weekly_slots)')}:
         app.db.execute('ALTER TABLE weekly_slots ADD COLUMN reused INTEGER NOT NULL DEFAULT 0')
+    failure_columns={r['name'] for r in app.db.execute('PRAGMA table_info(weekly_slot_failures)')}
+    for name,definition in (('candidate_attempts','INTEGER NOT NULL DEFAULT 0'),
+                            ('replacement_count','INTEGER NOT NULL DEFAULT 0'),
+                            ('excluded_project_ids',"TEXT NOT NULL DEFAULT '[]'")):
+        if name not in failure_columns:app.db.execute(f'ALTER TABLE weekly_slot_failures ADD COLUMN {name} {definition}')
 
 def failure_message(exc):
     message=' '.join(str(exc).split())[:500]
@@ -122,16 +140,17 @@ def create_plan(app,project_ids,now,plan_id=None):
         app.event('weekly_plan_created',{'plan_id':ident,'week_start':start.isoformat(),'slots':14,'timezone':'Asia/Shanghai'})
     return ident
 
-def replenish_unique_candidates(public,app,now,diagnostics=None):
+def replenish_unique_candidates(public,app,now,diagnostics=None,required_count=14,client=None):
     collection=public.config.get('public_collection',{})
     collection.update(enabled=True,sources=active_source_urls(),projects_per_run=4,pages_per_source=12,
                       max_inventory_projects=120,daily_download_mb=2048)
     public.config['public_collection']=collection
     public.config_path.write_text(json.dumps(public.config,ensure_ascii=False),encoding='utf-8')
-    client=PublicClient(min(2048,collection['daily_download_mb'])*1024**2)
+    if type(required_count) is not int or required_count<1:raise ValueError('invalid_unique_candidate_target')
+    client=client or PublicClient(min(2048,collection['daily_download_mb'])*1024**2)
     qualified=durable_candidates(public,history_app=app,now=now)
     store=None;synced=set();rounds=0;result_statuses={};image_rejections={};asset_rejections={};candidate_rejections={};skip_reasons={};round_details=[];stop_reason=None
-    while len(qualified)<14 and len(public.rows('projects'))<min(120,collection.get('max_inventory_projects',30)) \
+    while len(qualified)<required_count and len(public.rows('projects'))<min(120,collection.get('max_inventory_projects',30)) \
             and client.requests<client.MAX_REQUESTS and client.bytes<client.budget:
         checkpoint_pathname=checkpoint_path(public)
         checkpoint_before=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
@@ -182,7 +201,7 @@ def replenish_unique_candidates(public,app,now,diagnostics=None):
                               'image_rejections':round_rejections,'candidate_rejections':round_candidate_rejections,
                               'asset_rejections':round_assets,'skipped_reasons':round_skips,
                               'sources':report.get('source_stats',{})})
-        if len(updated)>=14:
+        if len(updated)>=required_count:
             qualified=updated;stop_reason='target_reached';break
         new_processed=set(checkpoint.get('processed',[]))-set(checkpoint_before.get('processed',[]))
         if report.get('status')=='inventory_limit':
@@ -192,12 +211,12 @@ def replenish_unique_candidates(public,app,now,diagnostics=None):
             qualified=updated;stop_reason='sources_exhausted';break
         qualified=updated
     if stop_reason is None:
-        stop_reason=('target_reached' if len(qualified)>=14 else 'project_inventory_safety_limit'
+        stop_reason=('target_reached' if len(qualified)>=required_count else 'project_inventory_safety_limit'
                      if len(public.rows('projects'))>=min(120,collection.get('max_inventory_projects',30))
                      else 'request_safety_limit' if client.requests>=client.MAX_REQUESTS
                      else 'download_safety_limit' if client.bytes>=client.budget else 'sources_exhausted')
     if diagnostics is not None:
-        diagnostics.update(rounds=rounds,qualified=len(qualified),missing=max(0,14-len(qualified)),
+        diagnostics.update(rounds=rounds,qualified=len(qualified),required=required_count,missing=max(0,required_count-len(qualified)),
                            stop_reason=stop_reason,round_details=round_details,result_statuses=result_statuses,
                            candidate_rejections=candidate_rejections,image_rejections=image_rejections,
                            asset_rejections=asset_rejections,
@@ -314,6 +333,39 @@ def notify_projection():
     subprocess.run(['gh','workflow','run','control-center-projection.yml','--ref','main'],
                    capture_output=True,text=True,timeout=30,check=False)
 
+def transient_failure(failure):
+    return failure['exception_type'] in ('TimeoutError','URLError') or failure['message'] in TRANSIENT_PROVIDER_ERRORS
+
+def hard_blocker(failure):
+    message=failure['message'].lower()
+    return (failure['exception_type'] in ('GuardBlocked','AIBudgetExceeded') or
+            message.startswith(HARD_BLOCKER_PREFIXES) or
+            (message.startswith('http_') and not transient_failure(failure)))
+
+def replacement_candidate(public,app,plan_id,slot,excluded,now,client):
+    active_slots=app.db.execute('SELECT project_id FROM weekly_slots WHERE plan_id=? AND status NOT IN ('+
+        ','.join('?' for _ in TERMINAL)+')',(plan_id,*TERMINAL)).fetchall()
+    target=len(active_slots)+1
+    diagnostics={}
+    candidates=replenish_unique_candidates(public,app,now,diagnostics,required_count=target,client=client)
+    live={p['id']:p for p in app.rows('projects')};found={p['id']:p for p in public.rows('projects')}
+    used=set(excluded)|{slot['project_id']}|{r['project_id'] for r in app.db.execute('SELECT project_id FROM weekly_slots WHERE plan_id=? AND NOT(day=? AND role=?)',(plan_id,slot['day'],slot['role']))}
+    used_keys=produced_project_identity_keys(app)
+    for pid in used:
+        project=live.get(pid) or found.get(pid)
+        if project:used_keys.update(project_identity(project))
+    for pid in candidates:
+        if pid in used:continue
+        project=found.get(pid) or live.get(pid)
+        if not project or project_identity(project)&used_keys:continue
+        if pid not in live:
+            try:transfer(public,app,pid)
+            except Exception as exc:
+                with app.db:app.event('weekly_slot_replacement_rejected',{'plan_id':plan_id,'day':slot['day'],'role':slot['role'],'project_id':pid,'reason':failure_message(exc)})
+                continue
+        return pid,diagnostics
+    return None,diagnostics
+
 def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None,manual_run=False,content_recovery=False):
     if recovery and manual_run:raise ValueError('recovery_and_manual_run_are_mutually_exclusive')
     if content_recovery and not recovery:raise ValueError('content_recovery_requires_existing_plan_recovery_mode')
@@ -321,7 +373,7 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
         explicit=(os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('MEIHUA_MANUAL_RUN_ENABLED')=='true') or (os.environ.get('GITHUB_EVENT_NAME')=='repository_dispatch' and bool(os.environ.get('MEIHUA_OWNER_REQUEST_ID')))
         if os.environ.get('GITHUB_ACTIONS')=='true' and not explicit:
             raise ValueError('manual_run_requires_explicit_dispatch')
-    now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai')
+    now=now or datetime.now(timezone.utc);root=Path(root);app=PreparationRuntime(root/'live_ai');replacement_public=None
     try:
         from model_adapter import schema as ai_schema
         ai_schema(app);schema(app);app.ai_run_id=os.environ.get('GITHUB_RUN_ID') or f'weekly-{uuid.uuid4().hex}'
@@ -350,55 +402,145 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
             if len(slots)!=14 or not selected.issubset(by_ordinal) or any(by_ordinal[n]['status'] not in allowed or (content_recovery and not by_ordinal[n]['content_id']) for n in selected):
                 raise ValueError('recovery_slots_not_recoverable' if recovery else 'manual_slots_not_pending')
         else:slots=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall()
-        results=[]
+        results=[];auto_repaired_slots=0;blocked=None;replacement_client=None
+        def persist_checkpoint():
+            if persist:
+                GitHubBranchStore().save(export_state(root));notify_projection()
         for slot in slots:
             if (recovery or (manual_run and slot_numbers is not None)) and slot['ordinal'] not in selected:continue
             if slot['status'] in TERMINAL and not content_recovery:continue
-            app.weekly_slot_context={'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':slot['content_id']}
-            app.content_recovery_mode=content_recovery
-            if os.environ.get('GITHUB_ACTIONS')=='true':
-                try:
-                    from cloud_control_gate import admit
-                    admit(ai=True,autonomous=True)
-                except RuntimeError as exc:
-                    if str(exc) in ('cloud_autonomy_disabled','cloud_control_paused','cloud_ai_disabled'):
+            state_row=app.db.execute('SELECT * FROM weekly_slot_failures WHERE plan_id=? AND day=? AND role=?',(plan['id'],slot['day'],slot['role'])).fetchone()
+            candidate_attempts=state_row['candidate_attempts'] if state_row and state_row['project_id']==slot['project_id'] else 0
+            replacement_count=state_row['replacement_count'] if state_row else 0
+            try:excluded=json.loads(state_row['excluded_project_ids']) if state_row else []
+            except (TypeError,ValueError):excluded=[]
+            previous_failure=dict(state_row) if state_row else None
+            attempts_this_run=0;slot_repaired=False
+            while True:
+                if candidate_attempts>=MAX_CANDIDATE_ATTEMPTS:
+                    if previous_failure and transient_failure(previous_failure):
+                        blocked='provider_recovery_attempts_exhausted:'+previous_failure['message']
+                    elif replacement_count>=MAX_CANDIDATE_REPLACEMENTS:
+                        blocked='automatic_candidate_replacements_exhausted'
+                    else:
+                        try:
+                            if replacement_public is None:
+                                replacement_public=init_mock(root/'public_test',base=Path(__file__).parent,count=0)
+                                replacement_client=PublicClient(2048*1024**2)
+                            replacement,discovery=replacement_candidate(replacement_public,app,plan['id'],slot,excluded,now,replacement_client)
+                        except Exception as exc:
+                            replacement=None;discovery={};blocked='candidate_refill_failed:'+failure_message(exc)
+                        if not replacement:
+                            blocked=blocked or 'insufficient_unique_replacement_inventory'
+                        else:
+                            failed_pid=slot['project_id'];excluded=list(dict.fromkeys([*excluded,failed_pid]))
+                            replacement_count+=1;candidate_attempts=0;slot_repaired=True
+                            with app.db:
+                                app.db.execute('UPDATE weekly_slots SET project_id=?,content_id=NULL,status="recoverable" WHERE plan_id=? AND day=? AND role=?',(replacement,plan['id'],slot['day'],slot['role']))
+                                app.db.execute('''INSERT INTO weekly_slot_failures
+                                    (plan_id,day,role,project_id,stage,exception_type,message,last_successful_stage,updated_at,candidate_attempts,replacement_count,excluded_project_ids)
+                                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(plan_id,day,role) DO UPDATE SET
+                                    project_id=excluded.project_id,stage=excluded.stage,exception_type=excluded.exception_type,
+                                    message=excluded.message,last_successful_stage=excluded.last_successful_stage,updated_at=excluded.updated_at,
+                                    candidate_attempts=0,replacement_count=excluded.replacement_count,excluded_project_ids=excluded.excluded_project_ids''',
+                                    (plan['id'],slot['day'],slot['role'],replacement,'candidate_replacement','CandidateReplaced',
+                                     failure_message((previous_failure or {}).get('message') or 'candidate_attempts_exhausted'),
+                                     (previous_failure or {}).get('last_successful_stage'),utcnow(),0,replacement_count,json.dumps(excluded)))
+                                app.event('weekly_slot_auto_recovery',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'state':'replaced',
+                                    'failed_project_id':failed_pid,'replacement_project_id':replacement,'replacement_count':replacement_count,
+                                    'discovery':discovery,'reason':(previous_failure or {}).get('message')})
+                                refresh(app,plan['id'])
+                            slot=dict(slot,project_id=replacement,content_id=None,status='recoverable');previous_failure=None
+                            persist_checkpoint()
+                            continue
+                    if blocked:
+                        failure=previous_failure or {'stage':'automatic_recovery','exception_type':'RecoveryBlocked','message':blocked,'last_successful_stage':None}
                         with app.db:
-                            state,done,failed=refresh(app,plan['id'],str(exc))
-                            app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'reason':str(exc),'publishing_disabled':True})
-                        return {'plan_id':plan['id'],'state':'paused','completed':done,'failed':failed,'results':results,'reason':str(exc),'publishing_disabled':True}
-                    raise
-            failure=None
-            try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=not (recovery or manual_run))
-            except Exception as exc:
-                progress=getattr(app,'production_progress',{})
-                failure={'stage':progress.get('stage','production'),'exception_type':getattr(exc,'cause_type',None) or type(exc).__name__,
-                         'message':failure_message(exc),'last_successful_stage':progress.get('last_successful_stage')}
-                r={'project_id':slot['project_id'],'status':'recoverable','reason':failure['message']}
-            status=r.get('status','recoverable')
-            if status not in TERMINAL:status='recoverable'
-            if status=='recoverable' and failure is None:
-                progress=getattr(app,'production_progress',{})
-                failure={'stage':progress.get('stage','production_result'),'exception_type':'RecoverableResult',
-                         'message':failure_message(r.get('reason') or 'recoverable_result'),'last_successful_stage':progress.get('last_successful_stage')}
-            with app.db:
-                content_id=r.get('content_id') or slot['content_id']
-                app.db.execute('UPDATE weekly_slots SET content_id=?,status=? WHERE plan_id=? AND day=? AND role=?',(content_id,status,plan['id'],slot['day'],slot['role']))
+                            app.db.execute('UPDATE weekly_slots SET status="recoverable" WHERE plan_id=? AND day=? AND role=?',(plan['id'],slot['day'],slot['role']))
+                            app.db.execute('''INSERT INTO weekly_slot_failures
+                                (plan_id,day,role,project_id,stage,exception_type,message,last_successful_stage,updated_at,candidate_attempts,replacement_count,excluded_project_ids)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(plan_id,day,role) DO UPDATE SET
+                                project_id=excluded.project_id,stage=excluded.stage,exception_type=excluded.exception_type,
+                                message=excluded.message,last_successful_stage=excluded.last_successful_stage,updated_at=excluded.updated_at,
+                                candidate_attempts=excluded.candidate_attempts,replacement_count=excluded.replacement_count,excluded_project_ids=excluded.excluded_project_ids''',
+                                (plan['id'],slot['day'],slot['role'],slot['project_id'],failure['stage'],failure['exception_type'],
+                                 failure['message'],failure.get('last_successful_stage'),utcnow(),candidate_attempts,replacement_count,json.dumps(excluded)))
+                            refresh(app,plan['id'],blocked)
+                            app.event('weekly_slot_auto_recovery',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'state':'blocked',
+                                'project_id':slot['project_id'],'reason':failure_message(blocked),'attempts':candidate_attempts,'replacement_count':replacement_count})
+                        persist_checkpoint();break
+                app.weekly_slot_context={'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':slot['content_id']}
+                app.content_recovery_mode=content_recovery
+                if os.environ.get('GITHUB_ACTIONS')=='true':
+                    try:
+                        from cloud_control_gate import admit
+                        admit(ai=True,autonomous=True)
+                    except RuntimeError as exc:
+                        if str(exc) in ('cloud_autonomy_disabled','cloud_control_paused','cloud_ai_disabled'):
+                            with app.db:
+                                state,done,failed=refresh(app,plan['id'],str(exc))
+                                app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'reason':str(exc),'publishing_disabled':True})
+                            return {'plan_id':plan['id'],'state':'paused','completed':done,'failed':failed,'results':results,'reason':str(exc),'publishing_disabled':True}
+                        raise
+                failure=None
+                try:r=producer(app,slot['project_id'],now,auto_approve=False,automated=not (recovery or manual_run))
+                except Exception as exc:
+                    progress=getattr(app,'production_progress',{})
+                    failure={'stage':progress.get('stage','production'),'exception_type':getattr(exc,'cause_type',None) or type(exc).__name__,
+                             'message':failure_message(exc),'last_successful_stage':progress.get('last_successful_stage')}
+                    r={'project_id':slot['project_id'],'status':'recoverable','reason':failure['message']}
+                status=r.get('status','recoverable') if isinstance(r,dict) else 'recoverable'
+                if status not in TERMINAL:status='recoverable'
+                if status=='recoverable' and failure is None:
+                    progress=getattr(app,'production_progress',{})
+                    failure={'stage':progress.get('stage','production_result'),'exception_type':'RecoverableResult',
+                             'message':failure_message((r or {}).get('reason') or 'recoverable_result'),'last_successful_stage':progress.get('last_successful_stage')}
                 if failure:
-                    app.db.execute('''INSERT INTO weekly_slot_failures VALUES(?,?,?,?,?,?,?,?,?)
-                        ON CONFLICT(plan_id,day,role) DO UPDATE SET project_id=excluded.project_id,stage=excluded.stage,
-                        exception_type=excluded.exception_type,message=excluded.message,
-                        last_successful_stage=excluded.last_successful_stage,updated_at=excluded.updated_at''',
-                        (plan['id'],slot['day'],slot['role'],slot['project_id'],failure['stage'],failure['exception_type'],failure['message'],failure['last_successful_stage'],utcnow()))
-                else:app.db.execute('DELETE FROM weekly_slot_failures WHERE plan_id=? AND day=? AND role=?',(plan['id'],slot['day'],slot['role']))
-                state,done,failed=refresh(app,plan['id'],r.get('reason'))
-                app.event('weekly_slot_updated',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],'content_id':content_id,'status':status,'failure':failure,'content_recovery':content_recovery})
-            results.append(r)
-            if persist:
-                GitHubBranchStore().save(export_state(root));notify_projection()
+                    candidate_attempts+=1;attempts_this_run+=1;previous_failure=failure
+                    if hard_blocker(failure):blocked=failure['message']
+                    with app.db:
+                        content_id=(r or {}).get('content_id') or slot['content_id']
+                        app.db.execute('UPDATE weekly_slots SET content_id=?,status="recoverable" WHERE plan_id=? AND day=? AND role=?',(content_id,plan['id'],slot['day'],slot['role']))
+                        app.db.execute('''INSERT INTO weekly_slot_failures
+                            (plan_id,day,role,project_id,stage,exception_type,message,last_successful_stage,updated_at,candidate_attempts,replacement_count,excluded_project_ids)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(plan_id,day,role) DO UPDATE SET
+                            project_id=excluded.project_id,stage=excluded.stage,exception_type=excluded.exception_type,
+                            message=excluded.message,last_successful_stage=excluded.last_successful_stage,updated_at=excluded.updated_at,
+                            candidate_attempts=excluded.candidate_attempts,replacement_count=excluded.replacement_count,excluded_project_ids=excluded.excluded_project_ids''',
+                            (plan['id'],slot['day'],slot['role'],slot['project_id'],failure['stage'],failure['exception_type'],failure['message'],
+                             failure['last_successful_stage'],utcnow(),candidate_attempts,replacement_count,json.dumps(excluded)))
+                        refresh(app,plan['id'],failure['message'])
+                        app.event('weekly_slot_auto_recovery',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],
+                            'state':'blocked' if blocked else 'retrying','project_id':slot['project_id'],'attempts':candidate_attempts,
+                            'replacement_count':replacement_count,'reason':failure['message']})
+                    persist_checkpoint()
+                    if not blocked:continue
+                    break
+                content_id=(r or {}).get('content_id') or slot['content_id']
+                auto_repaired=bool(attempts_this_run or replacement_count or state_row)
+                with app.db:
+                    app.db.execute('UPDATE weekly_slots SET content_id=?,status=? WHERE plan_id=? AND day=? AND role=?',(content_id,status,plan['id'],slot['day'],slot['role']))
+                    app.db.execute('DELETE FROM weekly_slot_failures WHERE plan_id=? AND day=? AND role=?',(plan['id'],slot['day'],slot['role']))
+                    state,done,failed=refresh(app,plan['id'])
+                    if auto_repaired:
+                        auto_repaired_slots+=1
+                        app.event('weekly_slot_auto_recovery',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'state':'completed',
+                            'project_id':slot['project_id'],'attempts':attempts_this_run,'replacement_count':replacement_count})
+                    app.event('weekly_slot_updated',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],'project_id':slot['project_id'],
+                        'content_id':content_id,'status':status,'failure':None,'content_recovery':content_recovery,'auto_repaired':auto_repaired})
+                if attempts_this_run or replacement_count:r=dict(r,automatic_recovery={'attempts':attempts_this_run,'replacements':replacement_count})
+                results.append(r);persist_checkpoint();break
+            if blocked:
+                results.append({'project_id':slot['project_id'],'status':'recoverable','reason':failure_message(blocked)})
+                break
         state,done,failed=refresh(app,plan['id'])
         with app.db:app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'ai_budget':budget_snapshot(app,now,app.ai_run_id),'publishing_disabled':True})
-        return {'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'results':results,'publishing_disabled':True}
+        persist_checkpoint()
+        if blocked:raise RuntimeError('weekly_auto_recovery_blocked:'+failure_message(blocked))
+        return {'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'results':results,
+                'auto_repaired_slots':auto_repaired_slots,'publishing_disabled':True}
     finally:
+        if replacement_public:replacement_public.close()
         app.close()
 
 def swap(app,plan_id,day):

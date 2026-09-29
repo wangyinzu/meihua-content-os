@@ -11,7 +11,7 @@ from ai_decision import context,visuals,validate_editor,save_decision,decision_v
 from image_policy import assess,migrate
 from durable_assets import restore_missing
 from persistence import GitHubBranchStore,export_state
-from nine_image_ai import batches,blocking_review_issues,combine_reviews,resume_call,review_payload,VISUAL_PROMPT,REVIEW_INSTRUCTION
+from nine_image_ai import batches,blocking_review_issues,combine_reviews,normalize_review,resume_call,review_payload,VISUAL_PROMPT,REVIEW_INSTRUCTION
 from fixtures import init_mock
 from ai_guardrails import GuardBlocked
 
@@ -230,9 +230,21 @@ def produce(app,pid,now,auto_approve=True,automated=False):
         for batch_number,batch in enumerate(batches([a for a in candidate['assets'] if a['id'] in selected]),1):
             progress['stage']=f'review_batch_{batch_number}'
             rc=review_payload(draft,batch)
-            review,ids=resume_call(adapter,'review','main',rc,now,REVIEW_INSTRUCTION,
-                                   visuals(app,dict(candidate,assets=batch),5),critical=True)
-            calls.extend(ids);reviews.append(review)
+            expected={x['id'] for x in batch}
+            for attempt in range(2):
+                note=(' Previous response had an invalid review schema or coverage. Return the same required fields and review every supplied image ID exactly once.'
+                      if attempt else '')
+                review,ids=resume_call(adapter,'review','main',rc,now,REVIEW_INSTRUCTION+note,
+                                       visuals(app,dict(candidate,assets=batch),5),critical=True,force_regenerate=bool(attempt))
+                calls.extend(ids)
+                try:
+                    review=normalize_review(review)
+                    if set(review.get('reviewed_asset_ids',[]))!=expected:raise AIUnavailable('review_batch_coverage_mismatch')
+                    break
+                except AIUnavailable as exc:
+                    if attempt or str(exc) not in ('invalid_independent_review','independent_review_coverage_missing',
+                                                   'independent_review_coverage_mismatch','review_batch_coverage_mismatch'):raise
+            reviews.append(review)
             progress['last_successful_stage']=f'review_batch_{batch_number}'
         return reviews
 

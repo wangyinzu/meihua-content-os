@@ -27,10 +27,14 @@ class WeeklyAutomationTests(unittest.TestCase):
     def test_existing_weekly_slot_schema_migrates_reuse_marker(self):
         app=init_mock(self.root/'legacy_ai',base=Path(__file__).parent,count=0)
         app.db.execute('CREATE TABLE weekly_slots(plan_id TEXT,day TEXT,role TEXT,content_id TEXT,project_id TEXT,status TEXT,ordinal INTEGER)')
+        app.db.execute('CREATE TABLE weekly_slot_failures(plan_id TEXT,day TEXT,role TEXT,project_id TEXT,stage TEXT,exception_type TEXT,message TEXT,last_successful_stage TEXT,updated_at TEXT,PRIMARY KEY(plan_id,day,role))')
         schema(app)
         columns={r['name'] for r in app.db.execute('PRAGMA table_info(weekly_slots)')}
         self.assertIn('reused',columns)
         self.assertEqual(app.db.execute('SELECT dflt_value FROM pragma_table_info("weekly_slots") WHERE name="reused"').fetchone()[0],'0')
+        failure_columns={r['name'] for r in app.db.execute('PRAGMA table_info(weekly_slot_failures)')}
+        self.assertTrue({'candidate_attempts','replacement_count','excluded_project_ids'}.issubset(failure_columns))
+        self.assertEqual(app.db.execute('SELECT dflt_value FROM pragma_table_info("weekly_slot_failures") WHERE name="excluded_project_ids"').fetchone()[0],"'[]'")
         app.close()
     def test_manual_batches_are_independent_and_auto_weekly_ignores_them(self):
         automatic=create_plan(self.app,self.ids,self.now);self.app.close()
@@ -370,6 +374,67 @@ class WeeklyAutomationTests(unittest.TestCase):
         again=run(self.root,self.now,self.producer,persist=False);self.assertEqual(again['state'],'no_active_plan')
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
+    def test_manual_batch_automatically_retries_a_recoverable_slot(self):
+        plan=create_plan(self.app,self.ids,self.now)
+        self.app.db.execute('INSERT INTO manual_weekly_batches VALUES(?,?)',(plan,'manual-recovery-request-1'));self.app.db.commit();self.app.close()
+        from model_adapter import AIUnavailable
+        attempts={}
+        def transient(app,pid,now,auto_approve,automated):
+            attempts[pid]=attempts.get(pid,0)+1
+            self.assertFalse(automated)
+            if pid==self.ids[0] and attempts[pid]==1:raise AIUnavailable('independent_review_not_passed')
+            return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
+        result=run(self.root,self.now,transient,persist=False,manual_run=True,plan_id=plan,slot_numbers=list(range(1,15)))
+        self.assertEqual((result['state'],result['completed'],result['failed'],result['auto_repaired_slots']),('production_complete',14,0,1))
+        self.assertEqual(attempts[self.ids[0]],2)
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+    def test_candidate_review_failures_are_replaced_without_changing_slot_count(self):
+        import json
+        plan=create_plan(self.app,self.ids,self.now);self.app.close();replacement='replacement-unique-project'
+        def fake_public(target,base,count):
+            public=init_mock(target,base=Path(__file__).parent,count=0)
+            with public.db:public.db.execute('INSERT INTO projects VALUES(?,?)',(replacement,json.dumps({'name':'Replacement Unique Project','source':'https://example.test/projects/replacement'})))
+            return public
+        def fake_transfer(public,app,pid):
+            project=next(p for p in public.rows('projects') if p['id']==pid)
+            with app.db:app.db.execute('INSERT INTO projects VALUES(?,?)',(pid,json.dumps(project['data'])))
+        calls={}
+        def producer(app,pid,now,auto_approve,automated):
+            calls[pid]=calls.get(pid,0)+1
+            if pid==self.ids[0]:raise __import__('model_adapter').AIUnavailable('independent_review_not_passed')
+            return {'project_id':pid,'content_id':'MH-'+pid.upper(),'status':'needs_approval'}
+        with patch('weekly_automation.init_mock',side_effect=fake_public), \
+             patch('weekly_automation.replenish_unique_candidates',return_value=self.ids+[replacement]), \
+             patch('weekly_automation.transfer',side_effect=fake_transfer):
+            result=run(self.root,self.now,producer,persist=False)
+        self.assertEqual((result['state'],result['completed'],result['failed'],result['auto_repaired_slots']),('production_complete',14,0,1))
+        self.assertEqual(calls[self.ids[0]],2);self.assertEqual(calls[replacement],1)
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        slots=self.app.db.execute('SELECT project_id,status FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan,)).fetchall()
+        self.assertEqual(len(slots),14);self.assertEqual(slots[0]['project_id'],replacement)
+        self.assertEqual(len({r['project_id'] for r in slots}),14)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slot_failures WHERE plan_id=?',(plan,)).fetchone()[0],0)
+    def test_budget_guard_stops_without_retry_or_candidate_replacement(self):
+        plan=create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
+        def blocked(app,pid,now,auto_approve,automated):
+            calls.append(pid);raise __import__('model_adapter').AIUnavailable('call_limit_run')
+        with patch('weekly_automation.replenish_unique_candidates') as discover:
+            with self.assertRaisesRegex(RuntimeError,'weekly_auto_recovery_blocked:call_limit_run'):
+                run(self.root,self.now,blocked,persist=False)
+        self.assertEqual(calls,[self.ids[0]]);discover.assert_not_called()
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(self.app.db.execute('SELECT completed FROM weekly_plans WHERE id=?',(plan,)).fetchone()[0],0)
+    def test_projection_reports_auto_repairing_and_repaired_slots(self):
+        plan=create_plan(self.app,self.ids,self.now)
+        for ordinal,state in ((0,'retrying'),(1,'completed')):
+            slot=self.app.db.execute('SELECT day,role FROM weekly_slots WHERE plan_id=? AND ordinal=?',(plan,ordinal)).fetchone()
+            self.app.event('weekly_slot_auto_recovery',{'plan_id':plan,'day':slot['day'],'role':slot['role'],'state':state})
+        self.app.db.commit()
+        value,_=projection(self.root/'live_ai','local')
+        self.assertEqual((value['weekly_plan']['plan']['auto_repairing_slots'],value['weekly_plan']['plan']['auto_repaired_slots']),(1,1))
     def test_recovery_runs_only_named_recoverable_slots_as_manual(self):
         plan=create_plan(self.app,self.ids,self.now)
         self.app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(plan,))
@@ -433,13 +498,15 @@ class WeeklyAutomationTests(unittest.TestCase):
         def fail(app,pid,now,auto_approve,automated):
             app.production_progress={'stage':'compose_validation','last_successful_stage':'visual_analysis_batch_2'}
             raise AIUnavailable('invalid_confidence','JSONDecodeError')
-        result=run(self.root,self.now,fail,persist=False,recovery=True,plan_id=plan,slot_numbers=[1])
-        self.assertEqual(result['results'][0]['reason'],'invalid_confidence')
+        with patch('weekly_automation.replenish_unique_candidates',return_value=[]):
+            with self.assertRaisesRegex(RuntimeError,'weekly_auto_recovery_blocked:insufficient_unique_replacement_inventory'):
+                run(self.root,self.now,fail,persist=False,recovery=True,plan_id=plan,slot_numbers=[1])
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
         row=self.app.db.execute('SELECT * FROM weekly_slot_failures WHERE plan_id=?',(plan,)).fetchone()
         self.assertEqual((row['stage'],row['exception_type'],row['message'],row['last_successful_stage']),
                          ('compose_validation','JSONDecodeError','invalid_confidence','visual_analysis_batch_2'))
+        self.assertEqual(row['candidate_attempts'],2)
         self.assertEqual(failure_message(RuntimeError('Bearer abc123 api_key=private')),'Bearer [redacted] api_key=[redacted]')
     def test_rights_pending_is_a_completed_internal_weekly_slot(self):
         create_plan(self.app,self.ids,self.now);self.app.close()
@@ -458,11 +525,15 @@ class WeeklyAutomationTests(unittest.TestCase):
             if used.get(day,0)+5>30:raise RuntimeError('daily_call_limit')
             used[day]=used.get(day,0)+5
             return self.producer(app,pid,now,auto_approve,automated)
-        first=run(self.root,friday,capped,persist=False);self.assertEqual((first['completed'],used['2026-09-18']),(6,30))
+        with self.assertRaisesRegex(RuntimeError,'weekly_auto_recovery_blocked:daily_call_limit'):
+            run(self.root,friday,capped,persist=False)
+        self.assertEqual(used['2026-09-18'],30)
         saturday=datetime(2026,9,19,1,0,tzinfo=timezone.utc)
-        second=run(self.root,saturday,capped,persist=False);self.assertEqual((second['completed'],used['2026-09-19']),(12,30))
+        with self.assertRaisesRegex(RuntimeError,'weekly_auto_recovery_blocked:daily_call_limit'):
+            run(self.root,saturday,capped,persist=False)
         app=__import__('live_ai_dry_run').PreparationRuntime(self.root/'live_ai')
         roles=[r['role'] for r in app.db.execute("SELECT role FROM weekly_slots WHERE status='needs_approval' ORDER BY ordinal")]
+        self.assertEqual(app.db.execute('SELECT completed FROM weekly_plans').fetchone()[0],12)
         app.close();self.assertEqual(roles[:7],['primary']*7)
         sunday=datetime(2026,9,20,1,0,tzinfo=timezone.utc)
         final=run(self.root,sunday,capped,persist=False);self.assertEqual((final['state'],final['completed'],used['2026-09-20']),('production_complete',14,10))
@@ -508,9 +579,10 @@ class WeeklyAutomationTests(unittest.TestCase):
             if pid==self.ids[0] and attempts[pid]==1:raise TimeoutError('provider_timeout')
             return self.producer(app,pid,now,auto_approve,automated)
         interrupted=run(self.root,self.now,transient,persist=False)
-        self.assertEqual((interrupted['state'],interrupted['completed'],interrupted['failed']),('recoverable',13,1))
+        self.assertEqual((interrupted['state'],interrupted['completed'],interrupted['failed'],interrupted['auto_repaired_slots']),('production_complete',14,0,1))
+        self.assertEqual(attempts[self.ids[0]],2)
         recovered=run(self.root,self.now+__import__('datetime').timedelta(days=1),transient,persist=False)
-        self.assertEqual((recovered['state'],recovered['completed']),('production_complete',14))
+        self.assertEqual(recovered['state'],'no_active_plan')
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai');second_now=self.now+__import__('datetime').timedelta(days=7)
         next_ids=[f'new-week-{i:02}' for i in range(14)]

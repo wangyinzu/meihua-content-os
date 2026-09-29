@@ -174,6 +174,18 @@ def projection(root,source='cloud'):
         if key[0] and at and at>slot_updates.get(key,''):slot_updates[key]=at
     weekly=[];plan=next(iter(sorted(t.get('weekly_plans',[]),key=lambda x:(x['state'] in ('supplying','producing','recoverable'),x['week_start'],x['updated_at']),reverse=True)),None)
     if plan:
+        recovery_states={}
+        for e in events:
+            d=decode(e.get('data')) or {};kind=e.get('kind')
+            if kind not in ('weekly_slot_auto_recovery','weekly_slot_updated'):continue
+            if d.get('plan_id')!=plan['id']:continue
+            key=(d.get('plan_id'),d.get('day'),d.get('role'));at=e.get('created_at') or ''
+            if not all(key) or at<recovery_states.get(key,('',None))[0]:continue
+            state=d.get('state') if kind=='weekly_slot_auto_recovery' else ('completed' if d.get('auto_repaired') else 'none')
+            recovery_states[key]=(at,state)
+        plan=dict(plan)
+        plan['auto_repaired_slots']=sum(state=='completed' for _,state in recovery_states.values())
+        plan['auto_repairing_slots']=sum(state in ('retrying','replaced') for _,state in recovery_states.values())
         revision={(r['content_id'],r['platform']):decode(r['data']) for r in t.get('revisions',[])}
         review={(r['content_id'],r['platform']):decode(r['data']) for r in t.get('reviews',[])}
         names={p['id']:p['name'] for p in projects}
