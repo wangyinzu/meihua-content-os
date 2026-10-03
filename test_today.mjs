@@ -15,7 +15,7 @@ const render=state=>{context.fixture=state;return vm.runInContext('data=fixture;
 let checks=0;
 
 let state=makeState(),html=render(state);
-assert.match(html,/14\/14 完成/);assert.match(html,/Manual · 2026-10-05 — 2026-10-11/);assert.match(html,/0 个待 Recovery/);
+assert.match(html,/14\/14 完成/);assert.match(html,/Manual · 2026-10-05 — 2026-10-11/);assert.match(html,/0 个待 Recovery/);assert.match(html,/批次已完成/);
 assert.doesNotMatch(html,/Villa DR|OLD_COMPOSE_BLOCKED|TimeoutError|旧批次成品|2026-09-29/);checks++;
 assert.match(html,/刚完成的新项目/);assert.match(html,/data-final-slot="new-work"/);assert.match(html,/src="\/api\/asset\?id=new-work-cover"/);assert.doesNotMatch(html,/data-project=/);checks++;
 assert.match(html,/手动 Recovery/);assert.match(html,/查看任务/);assert.match(html,/https:\/\/github.com\/test\/latest/);assert.doesNotMatch(html,/https:\/\/github.com\/test\/(old|cleanup)/);checks++;
