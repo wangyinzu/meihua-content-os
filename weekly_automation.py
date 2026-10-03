@@ -19,7 +19,7 @@ PRODUCTION_WEEKDAYS={4,5,6}  # Friday through Sunday
 TOKEN_BUDGET_VERSION=2
 MAX_CANDIDATE_ATTEMPTS=2
 MAX_CANDIDATE_REPLACEMENTS=2
-TRANSIENT_PROVIDER_ERRORS={'TimeoutError','URLError','http_408','http_429','http_502','http_503','http_504','upstream_error'}
+TRANSIENT_PROVIDER_ERRORS={'TimeoutError','URLError','http_408','http_429','http_502','http_503','http_504','upstream_error','transient_resume_attempts_exhausted'}
 HARD_BLOCKER_PREFIXES=('cloud_','outside_run_window','rate_limit_','call_limit_','daily_call_','weekly_call_','token_budget_',
                        'emergency_usd_cap','pending_ai_','invalid_ai_','invalid_limit','invalid_budget','invalid_https_',
                        'task_not_allowlisted','unknown_model_tier','invalid_override','manual_override','reasoning_',
@@ -91,7 +91,7 @@ def schema(app):
       stage TEXT NOT NULL,exception_type TEXT NOT NULL,message TEXT NOT NULL,
       last_successful_stage TEXT,updated_at TEXT NOT NULL,
       candidate_attempts INTEGER NOT NULL DEFAULT 0,replacement_count INTEGER NOT NULL DEFAULT 0,
-      excluded_project_ids TEXT NOT NULL DEFAULT '[]',PRIMARY KEY(plan_id,day,role));
+      excluded_project_ids TEXT NOT NULL DEFAULT '[]',attempt_run_id TEXT,PRIMARY KEY(plan_id,day,role));
     CREATE TABLE IF NOT EXISTS manual_weekly_batches(
       plan_id TEXT PRIMARY KEY REFERENCES weekly_plans(id),request_id TEXT NOT NULL UNIQUE);
     ''')
@@ -100,7 +100,7 @@ def schema(app):
     failure_columns={r['name'] for r in app.db.execute('PRAGMA table_info(weekly_slot_failures)')}
     for name,definition in (('candidate_attempts','INTEGER NOT NULL DEFAULT 0'),
                             ('replacement_count','INTEGER NOT NULL DEFAULT 0'),
-                            ('excluded_project_ids',"TEXT NOT NULL DEFAULT '[]'")):
+                            ('excluded_project_ids',"TEXT NOT NULL DEFAULT '[]'"),('attempt_run_id','TEXT')):
         if name not in failure_columns:app.db.execute(f'ALTER TABLE weekly_slot_failures ADD COLUMN {name} {definition}')
 
 def failure_message(exc):
@@ -425,6 +425,8 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
             try:excluded=json.loads(state_row['excluded_project_ids']) if state_row else []
             except (TypeError,ValueError):excluded=[]
             previous_failure=dict(state_row) if state_row else None
+            if previous_failure and transient_failure(previous_failure) and previous_failure['attempt_run_id']!=app.ai_run_id:
+                candidate_attempts=0
             attempts_this_run=0;slot_repaired=False
             while True:
                 if candidate_attempts>=MAX_CANDIDATE_ATTEMPTS:
@@ -519,6 +521,8 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
                             candidate_attempts=excluded.candidate_attempts,replacement_count=excluded.replacement_count,excluded_project_ids=excluded.excluded_project_ids''',
                             (plan['id'],slot['day'],slot['role'],slot['project_id'],failure['stage'],failure['exception_type'],failure['message'],
                              failure['last_successful_stage'],utcnow(),candidate_attempts,replacement_count,json.dumps(excluded)))
+                        app.db.execute('UPDATE weekly_slot_failures SET attempt_run_id=? WHERE plan_id=? AND day=? AND role=?',
+                                       (app.ai_run_id,plan['id'],slot['day'],slot['role']))
                         refresh(app,plan['id'],failure['message'])
                         app.event('weekly_slot_auto_recovery',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],
                             'state':'blocked' if blocked else 'retrying','project_id':slot['project_id'],'attempts':candidate_attempts,

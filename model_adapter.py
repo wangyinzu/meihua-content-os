@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 import ssl
 import time
 import uuid
@@ -32,6 +33,8 @@ def schema(app):
     columns={r['name'] for r in app.db.execute('PRAGMA table_info(ai_calls)')}
     for name,kind in (('budget_cost','REAL'),('run_id','TEXT'),('slot_key','TEXT'),('total_tokens','INTEGER'),('cached_tokens','INTEGER')):
         if name not in columns:app.db.execute(f'ALTER TABLE ai_calls ADD COLUMN {name} {kind}')
+    if 'error_detail' not in {r['name'] for r in app.db.execute('PRAGMA table_info(ai_call_details)')}:
+        app.db.execute('ALTER TABLE ai_call_details ADD COLUMN error_detail TEXT')
     with app.db:
         app.db.execute('''UPDATE ai_calls SET budget_cost=reserved_cost,reserved_cost=NULL
             WHERE cost IS NULL AND reserved_cost IS NOT NULL
@@ -85,6 +88,26 @@ def usage(app, now):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): raise AIUnavailable('redirect_rejected')
+
+
+def http_error_detail(exc):
+    detail={'http_status':exc.code}
+    try:
+        error=json.loads(exc.read(4097)).get('error',{})
+        if isinstance(error,dict):
+            for field in ('code','type','message'):
+                value=error.get(field)
+                if not isinstance(value,str):continue
+                for name,secret in os.environ.items():
+                    if re.search(r'(API_KEY|TOKEN|SECRET|PASSWORD)$',name) and secret:
+                        value=value.replace(secret,'[redacted]')
+                value=re.sub(r'(?i)Bearer\s+\S+|sk-[\w-]+','[redacted]',value)
+                detail[field]=value[:500]
+    except (AttributeError,ValueError,TypeError,OSError):pass
+    retry_after=(exc.headers or {}).get('Retry-After','')
+    if retry_after.isascii() and retry_after.isdigit() and len(retry_after)<=5:
+        detail['retry_after_seconds']=int(retry_after)
+    return detail
 
 
 class ResponsesAdapter:
@@ -246,6 +269,8 @@ class ResponsesAdapter:
                 return value,call_ids
             except Exception as exc:
                 with self.app.db:self.app.db.execute('UPDATE ai_call_details SET latency_ms=? WHERE call_id=?',(round((time.monotonic()-started)*1000),cid))
+                if isinstance(exc,urllib.error.HTTPError):
+                    with self.app.db:self.app.db.execute('UPDATE ai_call_details SET error_detail=? WHERE call_id=?',(dump(http_error_detail(exc)),cid))
                 code='upstream_error' if isinstance(exc,SupplierUpstreamError) else (str(exc) if isinstance(exc,AIUnavailable) and str(exc) else (('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__)))
                 not_sent=isinstance(exc,AIUnavailable) and code in ('cloud_ai_disabled','invalid_https_base_url','pending_ai_credentials')
                 with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=?,reserved_cost=CASE WHEN ? THEN NULL ELSE reserved_cost END WHERE id=?',(code,int(not_sent),cid))
@@ -255,7 +280,7 @@ class ResponsesAdapter:
                     self.sleep(2**upstream_retries)
                     upstream_retries+=1
                     continue
-                # Never persist server error bodies, request headers or exceptions with secrets.
+                # Persist only bounded, redacted error fields; never raw bodies or request headers.
                 retry=isinstance(exc,urllib.error.HTTPError) and (exc.code==429 or 500<=exc.code<600)
                 retry=retry or (not isinstance(exc,urllib.error.HTTPError) and isinstance(exc,(TimeoutError,urllib.error.URLError)))
                 if not retry or attempt+1>=self.config['maximum_attempts']:raise AIUnavailable(code,type(exc).__name__) from None

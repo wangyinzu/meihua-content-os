@@ -33,7 +33,7 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertIn('reused',columns)
         self.assertEqual(app.db.execute('SELECT dflt_value FROM pragma_table_info("weekly_slots") WHERE name="reused"').fetchone()[0],'0')
         failure_columns={r['name'] for r in app.db.execute('PRAGMA table_info(weekly_slot_failures)')}
-        self.assertTrue({'candidate_attempts','replacement_count','excluded_project_ids'}.issubset(failure_columns))
+        self.assertTrue({'candidate_attempts','replacement_count','excluded_project_ids','attempt_run_id'}.issubset(failure_columns))
         self.assertEqual(app.db.execute('SELECT dflt_value FROM pragma_table_info("weekly_slot_failures") WHERE name="excluded_project_ids"').fetchone()[0],"'[]'")
         app.close()
     def test_manual_batches_are_independent_and_auto_weekly_ignores_them(self):
@@ -510,6 +510,58 @@ class WeeklyAutomationTests(unittest.TestCase):
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
         self.assertEqual(self.app.db.execute('SELECT completed FROM weekly_plans WHERE id=?',(plan,)).fetchone()[0],0)
+    def test_legacy_provider_failure_can_resume_without_replacing_the_slot(self):
+        plan=create_plan(self.app,self.ids,self.now)
+        slot=self.app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? AND ordinal=4',(plan,)).fetchone()
+        with self.app.db:
+            self.app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(plan,))
+            self.app.db.execute('UPDATE weekly_slots SET status="recoverable" WHERE plan_id=? AND ordinal=4',(plan,))
+            self.app.db.execute('''INSERT INTO weekly_slot_failures
+                (plan_id,day,role,project_id,stage,exception_type,message,last_successful_stage,updated_at,candidate_attempts)
+                VALUES(?,?,?,?,?,?,?,?,?,2)''',(plan,slot['day'],slot['role'],slot['project_id'],
+                'review_batch_2','HTTPError','http_429','review_batch_1','2026-10-02T01:45:00Z'))
+        self.app.close()
+        with patch.dict(os.environ,{'GITHUB_RUN_ID':'next-weekly-run'}),patch('weekly_automation.replenish_unique_candidates') as discover:
+            result=run(self.root,self.now,self.producer,persist=False)
+        discover.assert_not_called()
+        self.assertEqual((result['completed'],result['failed']), (14,0))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],1)
+        self.assertEqual([r['project_id'] for r in self.app.db.execute('SELECT project_id FROM weekly_slots ORDER BY ordinal')],self.ids)
+    def test_provider_attempts_are_bounded_per_run_and_reset_only_for_a_new_run(self):
+        from model_adapter import AIUnavailable
+        plan=create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
+        def fail(app,pid,now,auto_approve,automated):
+            calls.append(pid)
+            app.production_progress={'stage':'review_batch_2','last_successful_stage':'review_batch_1'}
+            raise AIUnavailable('http_429','HTTPError')
+        with patch.dict(os.environ,{'GITHUB_RUN_ID':'failed-weekly-run'}),patch('weekly_automation.replenish_unique_candidates') as discover:
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError,'provider_recovery_attempts_exhausted:http_429'):
+                    run(self.root,self.now,fail,persist=False)
+        self.assertEqual(calls,[self.ids[0],self.ids[0]]);discover.assert_not_called()
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        failure=self.app.db.execute('SELECT * FROM weekly_slot_failures').fetchone()
+        self.assertEqual((failure['candidate_attempts'],failure['attempt_run_id'],failure['last_successful_stage']),
+                         (2,'failed-weekly-run','review_batch_1'))
+        self.app.close()
+        with patch.dict(os.environ,{'GITHUB_RUN_ID':'recovered-weekly-run'}):
+            result=run(self.root,self.now,self.producer,persist=False)
+        self.assertEqual((result['completed'],result['failed']), (14,0))
+        self.app=PreparationRuntime(self.root/'live_ai')
+    def test_transient_resume_exhaustion_does_not_replace_a_qualified_project(self):
+        from model_adapter import AIUnavailable
+        create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
+        def exhausted(app,pid,now,auto_approve,automated):
+            calls.append(pid);raise AIUnavailable('transient_resume_attempts_exhausted')
+        with patch('weekly_automation.replenish_unique_candidates') as discover:
+            with self.assertRaisesRegex(RuntimeError,'provider_recovery_attempts_exhausted:transient_resume_attempts_exhausted'):
+                run(self.root,self.now,exhausted,persist=False)
+        self.assertEqual(calls,[self.ids[0],self.ids[0]]);discover.assert_not_called()
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
     def test_projection_reports_auto_repairing_and_repaired_slots(self):
         plan=create_plan(self.app,self.ids,self.now)
         for ordinal,state in ((0,'retrying'),(1,'completed')):

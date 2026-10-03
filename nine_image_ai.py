@@ -92,19 +92,20 @@ def review_payload(result,batch):
 
 
 def resume_call(adapter,task,tier,context,now,instruction,images=None,**options):
-    """Reuse success; resume only a verified transient failure, at most three attempts total."""
+    """Reuse success; resume verified transient failures, at most three attempts per run."""
     try:return adapter.call(task,tier,context,now,instruction,images,**options)
     except AIUnavailable as exc:
         if str(exc)!='prior_call_failed_or_unknown':raise
     from ai_guardrails import plan,ALIASES
     opts=dict(getattr(adapter.app,'ai_call_options',{}));opts.update(options)
     admission=plan(adapter.app,ALIASES.get(task,task),tier,os.environ['AI_PROVIDER'],os.environ['MODEL_'+tier.upper()],instruction,context,images or [],adapter.config,opts)
-    rows=adapter.app.db.execute('SELECT c.state,c.error_code FROM ai_call_admission a JOIN ai_calls c ON c.id=a.call_id WHERE a.cache_key=? ORDER BY c.at DESC',(admission['cache_key'],)).fetchall()
+    rows=adapter.app.db.execute('SELECT c.state,c.error_code,c.run_id FROM ai_call_admission a JOIN ai_calls c ON c.id=a.call_id WHERE a.cache_key=? ORDER BY c.at DESC',(admission['cache_key'],)).fetchall()
     if not rows or rows[0]['state']!='failed' or rows[0]['error_code'] not in ('http_429','http_502','http_503','http_504','upstream_error','TimeoutError','URLError'):
         raise AIUnavailable('prior_call_not_safe_to_retry')
-    if len(rows)>=3:raise AIUnavailable('transient_resume_attempts_exhausted')
-    adapter.sleep(2**len(rows))
-    with adapter.app.db:adapter.app.event('bounded_transient_resume',{'task':task,'prior_attempts':len(rows),'error':rows[0]['error_code'],'successful_results_reused':True})
+    attempts=sum(row['run_id']==admission['run_id'] for row in rows)
+    if attempts>=3:raise AIUnavailable('transient_resume_attempts_exhausted')
+    adapter.sleep(2**max(1,attempts))
+    with adapter.app.db:adapter.app.event('bounded_transient_resume',{'task':task,'prior_attempts':attempts,'run_id':admission['run_id'],'error':rows[0]['error_code'],'successful_results_reused':True})
     return adapter.call(task,tier,context,now,instruction,images,force_regenerate=True,**options)
 
 

@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import os
 import tempfile
@@ -79,6 +80,19 @@ class AITests(unittest.TestCase):
         def fail(*args):calls.append(1);raise urllib.error.HTTPError('url',401,'secret',None,None)
         with self.assertRaises(AIUnavailable):self.adapter(fail).call('editor','main',{},self.now,'JSON')
         self.assertEqual(len(calls),1)
+    def test_http_failure_records_only_redacted_error_fields(self):
+        body={'error':{'code':'rate_limit_exceeded','type':'requests','message':'SENSITIVE_TEST_KEY Bearer private-value'},'request':'DO_NOT_STORE'}
+        def fail(*args):raise urllib.error.HTTPError('url',429,'secret',{'Retry-After':'30'},io.BytesIO(json.dumps(body).encode()))
+        adapter=self.adapter(fail);adapter.config['maximum_attempts']=1
+        with self.assertRaisesRegex(AIUnavailable,'http_429'):adapter.call('editor','main',{},self.now,'JSON')
+        detail=json.loads(self.app.db.execute('SELECT error_detail FROM ai_call_details').fetchone()[0])
+        self.assertEqual(detail,{'http_status':429,'code':'rate_limit_exceeded','type':'requests','message':'[redacted] [redacted]','retry_after_seconds':30})
+        self.assertNotIn('DO_NOT_STORE',str(detail))
+    def test_http_failure_without_json_still_records_status(self):
+        def fail(*args):raise urllib.error.HTTPError('url',503,'secret',{},io.BytesIO(b'<html>not JSON</html>'))
+        adapter=self.adapter(fail);adapter.config['maximum_attempts']=1
+        with self.assertRaisesRegex(AIUnavailable,'http_503'):adapter.call('editor','main',{},self.now,'JSON')
+        self.assertEqual(json.loads(self.app.db.execute('SELECT error_detail FROM ai_call_details').fetchone()[0]),{'http_status':503})
     def test_incomplete_refusal_blocks(self):
         with self.assertRaises(AIUnavailable):self.adapter(lambda *a:response({},'incomplete')).call('editor','main',{},self.now,'JSON')
     def test_secret_echo_rejected(self):

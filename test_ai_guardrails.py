@@ -23,6 +23,32 @@ class GuardTests(AITests):
         calls=[];a=self.adapter(lambda *x:(calls.append(1) or response({'ok':True})))
         first=a.call('screen','fast',{},self.now,'JSON')
         self.assertEqual(first,a.call('screen','fast',{},self.now,'JSON'));self.assertEqual(len(calls),1)
+    def test_transient_resume_is_bounded_per_run_and_keeps_successful_history_cache(self):
+        import urllib.error
+        from nine_image_ai import resume_call
+        calls=[];healthy=False
+        def transport(*args):
+            calls.append(1)
+            if not healthy:raise urllib.error.HTTPError('https://example.invalid/v1',429,'rate limited',None,None)
+            return response({'ok':True})
+        adapter=self.adapter(transport);self.app.ai_run_id='old-run'
+        for _ in range(3):
+            with self.assertRaisesRegex(AIUnavailable,'http_429'):
+                adapter.call('screen','fast',{},self.now,'JSON',force_regenerate=True)
+        self.app.ai_run_id='retry-run'
+        for _ in range(3):
+            with self.assertRaisesRegex(AIUnavailable,'http_429'):
+                resume_call(adapter,'screen','fast',{},self.now,'JSON')
+        with self.assertRaisesRegex(AIUnavailable,'transient_resume_attempts_exhausted'):
+            resume_call(adapter,'screen','fast',{},self.now,'JSON')
+        self.assertEqual(len(calls),6)
+        healthy=True;self.app.ai_run_id='healthy-run'
+        result=resume_call(adapter,'screen','fast',{},self.now,'JSON')
+        self.assertTrue(result[0]['ok']);self.assertEqual(len(calls),7)
+        self.app.ai_run_id='later-run'
+        self.assertEqual(resume_call(adapter,'screen','fast',{},self.now,'JSON'),result)
+        self.assertEqual(len(calls),7)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM ai_calls').fetchone()[0],7)
     def test_input_guard(self):
         with self.assertRaisesRegex(AIUnavailable,'input_token_limit'):self.adapter().call('screen','fast',{'x':'a'*31000},self.now,'JSON')
     def test_output_tier(self):

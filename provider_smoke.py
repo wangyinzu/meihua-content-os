@@ -75,6 +75,8 @@ def main():
                 return 0
             except AIUnavailable as exc:
                 print('provider_smoke=failed error='+str(exc))
+                detail=app.db.execute('SELECT error_detail FROM ai_call_details WHERE error_detail IS NOT NULL ORDER BY rowid DESC LIMIT 1').fetchone()
+                if detail:print('provider_error_detail='+detail['error_detail'])
                 return 1
             finally:
                 app.close()

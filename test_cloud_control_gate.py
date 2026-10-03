@@ -37,6 +37,26 @@ class CloudControlTests(unittest.TestCase):
   with patch('cloud_weekly_gate.api',return_value=item) as api,patch('cloud_weekly_gate.sync_durable_gate') as sync:
    with self.assertRaisesRegex(RuntimeError,'weekly_gate_refused'):update('on','run-1',owner_request_id='other')
   self.assertEqual(api.call_count,1);sync.assert_not_called()
+ def test_gate_close_conflict_refetches_latest_state(self):
+  state={'paused':False,'ai_enabled':True,'publishing_disabled':True,'weekly_gate':{'run_id':'run-1'}}
+  latest=dict(state,paused=True)
+  def item(value,sha):return {'sha':sha,'content':base64.b64encode(json.dumps(value).encode()).decode()}
+  with patch('cloud_weekly_gate.api',side_effect=[item(state,'old'),RuntimeError('weekly_gate_update_failed:http_409'),item(latest,'new'),{}]) as api,patch('cloud_weekly_gate.time.sleep'),patch('cloud_weekly_gate.sync_durable_gate',return_value='durable-sha'):
+   result=update('off','run-1')
+  saved=json.loads(base64.b64decode(api.call_args_list[3].args[2]['content']))
+  self.assertFalse(result['ai_enabled']);self.assertTrue(saved['paused']);self.assertNotIn('weekly_gate',saved)
+  self.assertTrue(saved['receipts'][-1]['after']['paused'])
+  self.assertEqual(api.call_args_list[3].args[2]['sha'],'new')
+ def test_gate_close_conflict_cannot_close_another_run(self):
+  def item(owner):return {'sha':owner,'content':base64.b64encode(json.dumps({'ai_enabled':True,'weekly_gate':{'run_id':owner}}).encode()).decode()}
+  with patch('cloud_weekly_gate.api',side_effect=[item('run-1'),RuntimeError('weekly_gate_update_failed:http_409'),item('run-2')]) as api,patch('cloud_weekly_gate.time.sleep'),patch('cloud_weekly_gate.sync_durable_gate') as sync:
+   result=update('off','run-1')
+  self.assertEqual(result['reason'],'not_gate_owner');self.assertEqual(api.call_count,3);sync.assert_not_called()
+ def test_gate_api_reports_status_without_stderr_secrets(self):
+  from cloud_weekly_gate import api
+  from types import SimpleNamespace
+  with patch('cloud_weekly_gate.subprocess.run',return_value=SimpleNamespace(returncode=1,stderr='SENSITIVE_API_KEY (HTTP 403)')):
+   with self.assertRaisesRegex(RuntimeError,'^weekly_gate_update_failed:http_403$'):api('contents/control-plane.json')
  def test_allow_without_ai(self):
   with patch.dict(os.environ,{'GITHUB_ACTIONS':'true'}):self.assertFalse(admit(fetch=self.fetch({'version':1,'paused':False,'ai_enabled':False,'publishing_disabled':True}))['paused'])
  def test_invalid_or_publish_open(self):
