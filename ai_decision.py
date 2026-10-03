@@ -38,7 +38,10 @@ def decision_valid(app,cid,platform):
     for row in app.db.execute('SELECT * FROM ai_decisions WHERE environment="production" AND task="daily" ORDER BY at DESC LIMIT 100'):
         result=json.loads(row['result']);refs=json.loads(row['input_refs']);calls=json.loads(row['call_ids'])
         review=result.get('independent_review',{})
-        if result.get('selected_project')!=pid or result.get('platforms',{}).get(platform)!=draft:continue
+        reviewed_draft=result.get('platforms',{}).get(platform)
+        if isinstance(reviewed_draft,dict) and 'image_order' not in reviewed_draft:
+            reviewed_draft=reviewed_draft|{'image_order':reviewed_draft.get('asset_ids')}
+        if result.get('selected_project')!=pid or reviewed_draft!=draft:continue
         from nine_image_ai import blocking_review_issues
         try:
             if blocking_review_issues(review):continue
@@ -169,9 +172,11 @@ def save_decision(app, task, data, result, calls, now):
           'project_evidence':{p['id']:digest({'facts':p['facts'],'assets':p['assets']}) for p in data['eligible_projects']},
           'rule_hash':digest(data['account_bible']),'history_hash':digest(data['history']),
           'analytics_hash':digest(data['snapshots'])}
+    refs['attempt_call_ids']=calls
+    evidence_calls=[cid for cid in calls if app.db.execute('SELECT 1 FROM ai_calls WHERE id=? AND state="completed"',(cid,)).fetchone()]
     with app.db:
         app.db.execute('INSERT OR IGNORE INTO ai_decisions VALUES(?,?,?,?,?,?,?,?)',
-                       (ident,iso(now),app.environment,task,digest(data),dump(refs),dump(result),dump(calls)))
+                       (ident,iso(now),app.environment,task,digest(data),dump(refs),dump(result),dump(evidence_calls)))
     return ident
 
 

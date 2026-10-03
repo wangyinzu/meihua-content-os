@@ -69,6 +69,11 @@ def content_library(raw,projects):
  tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
  plans={row['id']:row for row in tables.get('weekly_plans',[])}
  manual={row['plan_id'] for row in tables.get('manual_weekly_batches',[])}
+ slot_updates={}
+ for event in tables.get('events',[]):
+  if event.get('kind')!='weekly_slot_updated':continue
+  value=decoded(event['data']);key=(value.get('plan_id'),value.get('day'),value.get('role'))
+  slot_updates[key]=max(slot_updates.get(key,''),event.get('created_at') or '')
  shared_visuals={row['content_id']:decoded(row['data']) for row in tables.get('content_visual_packages',[])}
  revisions={}
  jobs={}
@@ -78,7 +83,7 @@ def content_library(raw,projects):
   data=decoded(row['data']);package=shared_visuals.get(row['content_id'])
   if package:
    visual=package.get('platform_overrides',{}).get(row['platform'],package)
-   data.update({k:visual[k] for k in ('asset_ids','cover_asset') if k in visual})
+   data.update({k:visual[k] for k in ('asset_ids','image_order','cover_asset') if k in visual})
   revisions[(row['content_id'],row['platform'])]=data
  decisions={}
  for row in tables.get('ai_decisions',[]):
@@ -129,7 +134,8 @@ def content_library(raw,projects):
      overrides[pl]={k:override[k] for k in ('asset_ids','image_order','cover_asset') if k in override}
      overrides[pl].setdefault('image_order',overrides[pl]['asset_ids'])
    visual_package={**base,'platform_overrides':overrides}
-  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'status':slot['status'],'reused':bool(slot.get('reused',0)),'batch_label':'Manual' if slot['plan_id'] in manual else 'Auto Weekly','batch_start':start,'batch_end':end,'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
+  updated=slot_updates.get((slot['plan_id'],slot['day'],slot['role'])) or max((r['created_at'] for r in tables.get('revisions',[]) if r['content_id']==slot.get('content_id')),default=None)
+  library.append({'plan_id':slot['plan_id'],'content_id':slot['content_id'],'day':slot['day'],'role':slot['role'],'ordinal':slot.get('ordinal'),'updated_at':updated,'status':slot['status'],'reused':bool(slot.get('reused',0)),'batch_label':'Manual' if slot['plan_id'] in manual else 'Auto Weekly','batch_start':start,'batch_end':end,'project_id':slot['project_id'],'project_name':names.get(slot['project_id'],slot['project_id']),'visual_package':visual_package,'drafts':drafts,'reviews':review_statuses,'publish':publish_statuses})
  latest={};reused=[]
  for item in library:
   if item['reused']:
@@ -141,6 +147,23 @@ def content_library(raw,projects):
   if previous is None or key>(previous[0],previous[1]['day'],previous[1]['plan_id']):
    latest[item['project_id']]=(generated,item)
  return sorted([*reused,*(item for _,item in latest.values())],key=lambda x:(x['day'],x['role']!='primary',x['plan_id']))
+
+def today_summary(raw,library):
+ tables={t['name']:t['rows'] for t in raw['state']['live_ai']['tables']}
+ plans=tables.get('weekly_plans',[])
+ recent=sorted(library,key=lambda item:(item.get('updated_at') or '',item['day'],item.get('content_id') or ''),reverse=True)
+ summary={'batch':None,'latest_completed_content_ids':[item['content_id'] for item in recent[:4]]}
+ if not plans:return summary
+ plan=max(plans,key=lambda row:(row.get('updated_at') or row.get('created_at') or row.get('week_start') or '',row['id']))
+ slots=[row for row in tables.get('weekly_slots',[]) if row['plan_id']==plan['id']]
+ completed={'production_complete','rights_pending','needs_approval','ready_to_publish'}
+ start=plan['week_start'];end=(date.fromisoformat(start)+timedelta(days=6)).isoformat()
+ summary['batch']={'id':plan['id'],'label':'Manual' if any(row['plan_id']==plan['id'] for row in tables.get('manual_weekly_batches',[])) else 'Auto Weekly',
+                   'start':start,'end':end,'state':plan['state'],'updated_at':plan.get('updated_at'),
+                   'total':14,'completed':sum(row['status'] in completed for row in slots),
+                   'recoverable':sum(row['status'] in ('recoverable','failed') for row in slots),
+                   'pending':sum(row['status']=='pending' for row in slots),'running':plan['state']=='producing'}
+ return summary
 
 def build():
  raw=gh('contents/business-state.json?ref=content-os-data','-H','Accept: application/vnd.github.raw+json')
@@ -166,6 +189,12 @@ def build():
  state['publish_jobs']=[{k:r.get(k) for k in ('id','content_id','platform','state','due_at','published_at','permalink','external_id')} for r in tables.get('publish_jobs',[])]
  state['review_records']=[{'content_id':r['content_id'],'platform':r['platform'],'version':r['version'],'created_at':r['created_at'],'status':json.loads(r['data']).get('status')} for r in tables.get('reviews',[])]
  state['content_library']=content_library(raw,state['projects'])
+ state['today_summary']=today_summary(raw,state['content_library'])
+ # Record recent production runs; authenticated live reads refresh these separately.
+ try:runs=gh('actions/runs?per_page=30').get('workflow_runs',[])
+ except RuntimeError:runs=[]
+ names={'Weekly 14-candidate content cycle','Manual new 7-day content batch','Manual Weekly slot recovery'}
+ state['cloud_runs']=[{k:run.get(k) for k in ('id','name','status','conclusion','created_at','updated_at')}|{'url':run.get('html_url')} for run in runs if run.get('name') in names][:3]
  # Existing private data remains in its original database/branch; this is a derived view.
  state['origin']['as_of']=datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
  state['origin']['read_at']=state['origin']['as_of']
@@ -186,9 +215,10 @@ def public_snapshot(view,previous,control,captured_at=None):
  controls=copy.deepcopy(view.get('controls',{}))
  controls.update(ai_enabled=control.get('ai_enabled'),autonomous_operation=control.get('autonomous_operation'),publishing_disabled=control.get('publishing_disabled') is True)
  out=copy.deepcopy(previous)
- out.update(projects=projects,content_library=copy.deepcopy(view.get('content_library',[])),weekly_plan=copy.deepcopy(view.get('weekly_plan')),inventory=copy.deepcopy(view.get('inventory',{})),calls=copy.deepcopy(view.get('calls',[])[-30:]),controls=controls,paused=control.get('paused'),status='Paused' if control.get('paused') else 'Snapshot',provider_status=view.get('provider_status','Unknown'),error=view.get('error'),retry_count=view.get('retry_count',0),recoverable=view.get('recoverable',False),production_records=[])
+ out.update(projects=projects,content_library=copy.deepcopy(view.get('content_library',[])),today_summary=copy.deepcopy(view.get('today_summary')),weekly_plan=copy.deepcopy(view.get('weekly_plan')),journal=copy.deepcopy(view.get('journal',[])),inventory=copy.deepcopy(view.get('inventory',{})),calls=copy.deepcopy(view.get('calls',[])[-30:]),controls=controls,paused=control.get('paused'),status='Paused' if control.get('paused') else 'Snapshot',provider_status=view.get('provider_status','Unknown'),error=view.get('error'),retry_count=view.get('retry_count',0),recoverable=view.get('recoverable',False),production_records=[])
  out['origin']={**copy.deepcopy(view.get('origin',{})),'kind':'public_snapshot','label':'最近一次云端只读投影快照（非实时）','writable':False,'snapshot':True,'control_as_of':captured_at}
  out['autonomous_operation']={'enabled':control.get('autonomous_operation'),'changed_at':control.get('changed_at')}
+ out['cloud_runs']=copy.deepcopy(view.get('cloud_runs',[]))
  return out
 if __name__=='__main__':
  out=Path('cockpit-view.json');out.write_text(json.dumps(build(),ensure_ascii=False),encoding='utf-8')

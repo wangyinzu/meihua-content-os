@@ -115,7 +115,7 @@ class OS:
         package=self.visual_package(cid)
         if package:
             visual=package.get('platform_overrides',{}).get(platform,package)
-            data.update({k:visual[k] for k in ('asset_ids','cover_asset') if k in visual})
+            data.update({k:visual[k] for k in ('asset_ids','image_order','cover_asset') if k in visual})
             if platform in package.get('platform_overrides',{}):data['platform_visual_override']=True
         return dict(row) | {'data': data}
 
@@ -289,6 +289,8 @@ class OS:
             block('facts', '事实白名单证据缺失')
         # Arbitrary prose is never green-lit by regex alone. Only reviewed, evidence-bound templates.
         template = ev['project']['data'].get('template', {}).get(platform)
+        if template and 'image_order' not in template:
+            template=template|{'image_order':template.get('asset_ids')}
         if d != template:
             block('semantic_review', '新文案或图片组合尚未通过逐句图文核验，须更新项目审核模板')
         if not ev['account'].get('history_verified'):
