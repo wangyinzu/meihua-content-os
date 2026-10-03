@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import copy
 from unittest.mock import patch
 from pathlib import Path
 from PIL import Image
@@ -32,6 +33,99 @@ class FakeApp:
 
 
 class SixProjectProductionTests(unittest.TestCase):
+    def run_review_recomposition(self,responder):
+        from datetime import datetime,timezone
+        from types import SimpleNamespace
+        ids=[f'a{i}' for i in range(9)]
+        decision={'selected_project':'p','candidates':[],'rejected':[],'reason':'visible evidence','risks':[],
+                  'confidence':0.8,'visual_analysis':[],'platforms':{}}
+        for pl in ('douyin','xiaohongshu'):
+            decision['platforms'][pl]={'title':'Light X Space','body':'A red carpet anchors the room.',
+                'asset_ids':ids.copy(),'cover_asset':ids[0],'fact_ids':['f'],'platform':pl,'rule_version':'v1',
+                'attribution':'source','source_url':'https://example.com/p','hashtags':['space']}
+        candidate={'id':'p','assets':[{'id':f'a{i}','sha256':str(i)} for i in range(10)],'facts':[{'id':'f'}],
+                   'templates':copy.deepcopy(decision['platforms'])}
+        app=SimpleNamespace();captured=[];calls=[]
+        class FinalDecisionCaptured(RuntimeError):pass
+        def invoke(adapter,task,tier,data,now,instruction,images=None,**options):
+            calls.append(task)
+            if task=='visual_analysis':
+                value={'assets':[{'asset_id':a['id'],'quality_ok':True,'project_relevant':True,'description':'visible room'} for a in data['assets']]}
+            elif task=='editor':
+                if 'current_decision' not in data:value=copy.deepcopy(decision)
+                else:
+                    captured.append({'data':copy.deepcopy(data),'instruction':instruction,'options':options})
+                    value=responder(copy.deepcopy(data['current_decision']),len(captured))
+            else:
+                needs_repair='red carpet' in data['copies'][0]['body']
+                value={'approved':not needs_repair,'issues':[{'category':'image_text_mismatch','message':'The floor is gray hard flooring, not a red carpet.','asset_ids':['a0']}] if needs_repair else [],
+                       'reviewed_asset_ids':data['visible_asset_ids'],'confidence':0.8}
+            return value,[f'call-{len(calls)}']
+        with patch('six_project_production.prepare_existing'), \
+             patch('six_project_production.initialize_production_content',return_value='MH-P'), \
+             patch('six_project_production.decision_valid',return_value=False), \
+             patch('six_project_production.context',return_value={'eligible_projects':[],'recent_copy_openings':[]}), \
+             patch('six_project_production.production_candidate',return_value=candidate), \
+             patch('six_project_production.ResponsesAdapter',return_value=object()), \
+             patch('six_project_production.visuals',return_value=[]), \
+             patch('six_project_production.resume_call',side_effect=invoke), \
+             patch('six_project_production.save_decision',side_effect=FinalDecisionCaptured) as saved:
+            try:produce(app,'p',datetime.now(timezone.utc),auto_approve=False)
+            except FinalDecisionCaptured:pass
+        return decision,captured,calls,saved
+
+    def test_review_recomposition_receives_current_drafts_and_only_locked_nine_images(self):
+        def revise(value,attempt):
+            for draft in value['platforms'].values():draft['body']='Gray hard flooring anchors the room.'
+            return value
+        original,captured,calls,saved=self.run_review_recomposition(revise)
+        self.assertEqual(len(captured),1);saved.assert_called_once()
+        data=captured[0]['data'];ids=original['platforms']['douyin']['asset_ids']
+        self.assertEqual(data['current_decision']['platforms'],{pl:{**draft,'image_order':ids} for pl,draft in original['platforms'].items()})
+        self.assertEqual(data['eligible_projects'][0]['templates'],data['current_decision']['platforms'])
+        self.assertEqual([a['id'] for a in data['eligible_projects'][0]['assets']],ids)
+        self.assertEqual(data['locked_visual_package'],{'asset_ids':ids,'image_order':ids,'cover_asset':ids[0],'platform_overrides':{}})
+        self.assertEqual([row['asset_id'] for row in data['visual_analysis']],ids)
+        self.assertIn('gray hard flooring',data['independent_review_findings'][0]['message'])
+        for required in ('reason (string)','risks (array)','confidence (JSON number','not a nested decision'):
+            self.assertIn(required,captured[0]['instruction'])
+        self.assertTrue(captured[0]['options']['force_regenerate'])
+        self.assertEqual(calls.count('review'),4)
+
+    def test_review_recomposition_retries_invalid_schema_once_without_unlocking_fields(self):
+        def revise(value,attempt):
+            if attempt==1:return {'decision':value}
+            for draft in value['platforms'].values():draft['body']='Gray hard flooring anchors the room.'
+            return value
+        original,captured,calls,saved=self.run_review_recomposition(revise)
+        self.assertEqual(len(captured),2);saved.assert_called_once()
+        self.assertEqual(captured[0]['data'],captured[1]['data'])
+        self.assertIn('invalid_decision',captured[1]['instruction'])
+        self.assertEqual(calls.count('editor'),3)
+
+    def test_review_recomposition_schema_retry_is_bounded(self):
+        from model_adapter import AIUnavailable
+        attempts=[]
+        def invalid(value,attempt):attempts.append(attempt);return {'decision':value}
+        with self.assertRaisesRegex(AIUnavailable,'invalid_decision'):
+            self.run_review_recomposition(invalid)
+        self.assertEqual(attempts,[1,2])
+
+    def test_review_recomposition_still_rejects_visual_or_metadata_changes(self):
+        from model_adapter import AIUnavailable
+        mutations={'asset_ids':list(reversed([f'a{i}' for i in range(9)])),
+                   'cover_asset':'a1','image_order':list(reversed([f'a{i}' for i in range(9)])),
+                   'hashtags':['changed'],'source_url':'https://other.example.com'}
+        for field,value in mutations.items():
+            attempts=[]
+            def revise(decision,attempt):
+                attempts.append(attempt)
+                for draft in decision['platforms'].values():
+                    draft['body']='Gray hard flooring anchors the room.';draft[field]=value
+                return decision
+            with self.subTest(field=field),self.assertRaises(AIUnavailable):self.run_review_recomposition(revise)
+            self.assertEqual(attempts,[1])
+
     def test_shared_visual_package_normalizes_platform_order_to_one_canonical_order(self):
         ids=[f'a{i}' for i in range(9)]
         platforms={pl:{'asset_ids':ids.copy(),'image_order':(ids if pl=='douyin' else list(reversed(ids))),

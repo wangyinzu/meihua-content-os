@@ -641,6 +641,27 @@ class WeeklyAutomationTests(unittest.TestCase):
         discover.assert_not_called()
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
+    def test_preserved_project_failure_does_not_stop_other_existing_pending_slots(self):
+        from model_adapter import AIUnavailable
+        plan=create_plan(self.app,self.ids,self.now)
+        self.app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(plan,))
+        self.app.db.execute('UPDATE weekly_slots SET status="recoverable" WHERE plan_id=? AND ordinal=0',(plan,))
+        self.app.db.commit();self.app.close();calls=[]
+        def producer(app,pid,now,auto_approve,automated):
+            calls.append(pid)
+            if pid==self.ids[0]:raise AIUnavailable('invalid_decision')
+            return {'project_id':pid,'content_id':'MH-'+pid,'status':'production_complete'}
+        with patch('weekly_automation.replacement_candidate') as replace,patch('weekly_automation.replenish_unique_candidates') as discover:
+            with self.assertRaisesRegex(RuntimeError,'existing_project_recovery_attempts_exhausted:invalid_decision'):
+                run(self.root,self.now,producer,persist=False,recovery=True,plan_id=plan,slot_numbers=[1],continue_pending=True,preserve_projects=True)
+        replace.assert_not_called();discover.assert_not_called()
+        self.assertEqual(calls,[self.ids[0],self.ids[0],*self.ids[1:]])
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        slots=self.app.db.execute('SELECT project_id,status FROM weekly_slots ORDER BY ordinal').fetchall()
+        self.assertEqual([row['project_id'] for row in slots],self.ids)
+        self.assertEqual([row['status'] for row in slots],['recoverable']+['production_complete']*13)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],1)
     def test_content_recovery_reuses_only_selected_completed_slots(self):
         plan=create_plan(self.app,self.ids,self.now)
         self.app.db.execute('UPDATE weekly_plans SET state="production_complete" WHERE id=?',(plan,))

@@ -432,16 +432,15 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
             attempts_this_run=0;slot_repaired=False
             while True:
                 if candidate_attempts>=MAX_CANDIDATE_ATTEMPTS:
-                    if previous_failure and transient_failure(previous_failure):
-                        reason='provider_recovery_attempts_exhausted:'+previous_failure['message']
+                    if previous_failure and (transient_failure(previous_failure) or preserve_projects):
+                        prefix='provider_recovery_attempts_exhausted:' if transient_failure(previous_failure) else 'existing_project_recovery_attempts_exhausted:'
+                        reason=prefix+previous_failure['message']
                         deferred.append(reason)
                         with app.db:
                             app.event('weekly_slot_auto_recovery',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],
                                 'state':'deferred','project_id':slot['project_id'],'reason':reason,'attempts':candidate_attempts,'run_id':app.ai_run_id})
                         results.append({'project_id':slot['project_id'],'status':'recoverable','reason':reason})
                         persist_checkpoint();break
-                    elif preserve_projects:
-                        blocked='existing_project_recovery_attempts_exhausted:'+previous_failure['message']
                     elif replacement_count>=MAX_CANDIDATE_REPLACEMENTS:
                         blocked='automatic_candidate_replacements_exhausted'
                     else:
