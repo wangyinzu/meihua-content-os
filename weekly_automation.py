@@ -27,7 +27,7 @@ HARD_BLOCKER_PREFIXES=('cloud_','outside_run_window','rate_limit_','call_limit_'
                        'pricing_','billing_','invalid_price','returned_usage_exceeds_token_guard',
                        'prior_call_failed_or_unknown','required_cached_result_missing_or_changed',
                        'shared_visual_package_mismatch','secret_echo_rejected','redirect_rejected','http_400','http_401',
-                       'http_403','http_404','http_422')
+                       'http_403','http_404','http_422','provider_hard_quota:','provider_retry_wait_limit')
 
 def authorize_budget(root):
     path=Path(root)/'live_ai'/'ai_config.json';config=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
@@ -376,9 +376,10 @@ def replacement_candidate(public,app,plan_id,slot,excluded,now,client):
         return pid,diagnostics
     return None,diagnostics
 
-def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None,manual_run=False,content_recovery=False):
+def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,slot_numbers=None,manual_run=False,content_recovery=False,continue_pending=False,preserve_projects=False):
     if recovery and manual_run:raise ValueError('recovery_and_manual_run_are_mutually_exclusive')
     if content_recovery and not recovery:raise ValueError('content_recovery_requires_existing_plan_recovery_mode')
+    if continue_pending and (not recovery or content_recovery):raise ValueError('continue_pending_requires_slot_recovery')
     if recovery or manual_run:
         explicit=(os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('MEIHUA_MANUAL_RUN_ENABLED')=='true') or (os.environ.get('GITHUB_EVENT_NAME')=='repository_dispatch' and bool(os.environ.get('MEIHUA_OWNER_REQUEST_ID')))
         if os.environ.get('GITHUB_ACTIONS')=='true' and not explicit:
@@ -411,8 +412,9 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
             allowed=('recoverable',*TERMINAL) if content_recovery else ('recoverable',) if recovery else ('pending',)
             if len(slots)!=14 or not selected.issubset(by_ordinal) or any(by_ordinal[n]['status'] not in allowed or (content_recovery and not by_ordinal[n]['content_id']) for n in selected):
                 raise ValueError('recovery_slots_not_recoverable' if recovery else 'manual_slots_not_pending')
+            if continue_pending:selected.update(s['ordinal'] for s in slots if s['status']=='pending')
         else:slots=app.db.execute('SELECT * FROM weekly_slots WHERE plan_id=? ORDER BY ordinal',(plan['id'],)).fetchall()
-        results=[];auto_repaired_slots=0;blocked=None;replacement_client=None
+        results=[];auto_repaired_slots=0;blocked=None;deferred=[];replacement_client=None
         def persist_checkpoint():
             if persist:
                 GitHubBranchStore().save(export_state(root));notify_projection()
@@ -425,13 +427,21 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
             try:excluded=json.loads(state_row['excluded_project_ids']) if state_row else []
             except (TypeError,ValueError):excluded=[]
             previous_failure=dict(state_row) if state_row else None
-            if previous_failure and transient_failure(previous_failure) and previous_failure['attempt_run_id']!=app.ai_run_id:
+            if previous_failure and previous_failure['attempt_run_id']!=app.ai_run_id:
                 candidate_attempts=0
             attempts_this_run=0;slot_repaired=False
             while True:
                 if candidate_attempts>=MAX_CANDIDATE_ATTEMPTS:
                     if previous_failure and transient_failure(previous_failure):
-                        blocked='provider_recovery_attempts_exhausted:'+previous_failure['message']
+                        reason='provider_recovery_attempts_exhausted:'+previous_failure['message']
+                        deferred.append(reason)
+                        with app.db:
+                            app.event('weekly_slot_auto_recovery',{'plan_id':plan['id'],'day':slot['day'],'role':slot['role'],
+                                'state':'deferred','project_id':slot['project_id'],'reason':reason,'attempts':candidate_attempts,'run_id':app.ai_run_id})
+                        results.append({'project_id':slot['project_id'],'status':'recoverable','reason':reason})
+                        persist_checkpoint();break
+                    elif preserve_projects:
+                        blocked='existing_project_recovery_attempts_exhausted:'+previous_failure['message']
                     elif replacement_count>=MAX_CANDIDATE_REPLACEMENTS:
                         blocked='automatic_candidate_replacements_exhausted'
                     else:
@@ -550,7 +560,7 @@ def run(root,now=None,producer=produce,persist=True,recovery=False,plan_id=None,
         state,done,failed=refresh(app,plan['id'])
         with app.db:app.event('weekly_plan_checkpoint',{'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'ai_budget':budget_snapshot(app,now,app.ai_run_id),'publishing_disabled':True})
         persist_checkpoint()
-        if blocked:raise RuntimeError('weekly_auto_recovery_blocked:'+failure_message(blocked))
+        if blocked or deferred:raise RuntimeError('weekly_auto_recovery_blocked:'+failure_message(blocked or deferred[0]))
         return {'plan_id':plan['id'],'state':state,'completed':done,'failed':failed,'results':results,
                 'auto_repaired_slots':auto_repaired_slots,'publishing_disabled':True}
     finally:
@@ -573,12 +583,12 @@ def execute(root,force=False,manual_run=False):
     GitHubBranchStore().save(export_state(root));return result
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute','create-manual-batch']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');p.add_argument('--request-id');p.add_argument('--week-start');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('command',choices=['supply','run','execute','create-manual-batch']);p.add_argument('--root',type=Path,default=Path('runtime'));p.add_argument('--force',action='store_true');p.add_argument('--inventory-only',action='store_true');p.add_argument('--recovery',action='store_true');p.add_argument('--content-recovery',action='store_true');p.add_argument('--manual-run',action='store_true');p.add_argument('--plan-id');p.add_argument('--slot-numbers');p.add_argument('--continue-pending',action='store_true');p.add_argument('--preserve-projects',action='store_true');p.add_argument('--request-id');p.add_argument('--week-start');a=p.parse_args()
     numbers=[int(x) for x in a.slot_numbers.split(',')] if a.slot_numbers else None
     if a.command=='create-manual-batch':
         if not a.request_id or not a.week_start:raise SystemExit('manual_batch_request_required')
         result=create_manual_batch(a.root,a.request_id,a.week_start)
         GitHubBranchStore().save(export_state(a.root))
-    else:result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run,content_recovery=a.content_recovery) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
+    else:result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run,content_recovery=a.content_recovery,continue_pending=a.continue_pending,preserve_projects=a.preserve_projects) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
     print(json.dumps(result,ensure_ascii=False))
     if result.get('state')=='insufficient_unique_inventory':raise SystemExit(result.get('error') or 'insufficient_unique_inventory')

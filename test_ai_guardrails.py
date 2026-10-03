@@ -32,13 +32,11 @@ class GuardTests(AITests):
             if not healthy:raise urllib.error.HTTPError('https://example.invalid/v1',429,'rate limited',None,None)
             return response({'ok':True})
         adapter=self.adapter(transport);self.app.ai_run_id='old-run'
-        for _ in range(3):
-            with self.assertRaisesRegex(AIUnavailable,'http_429'):
-                adapter.call('screen','fast',{},self.now,'JSON',force_regenerate=True)
+        with self.assertRaisesRegex(AIUnavailable,'http_429'):
+            adapter.call('screen','fast',{},self.now,'JSON',force_regenerate=True)
         self.app.ai_run_id='retry-run'
-        for _ in range(3):
-            with self.assertRaisesRegex(AIUnavailable,'http_429'):
-                resume_call(adapter,'screen','fast',{},self.now,'JSON')
+        with self.assertRaisesRegex(AIUnavailable,'http_429'):
+            resume_call(adapter,'screen','fast',{},self.now,'JSON')
         with self.assertRaisesRegex(AIUnavailable,'transient_resume_attempts_exhausted'):
             resume_call(adapter,'screen','fast',{},self.now,'JSON')
         self.assertEqual(len(calls),6)

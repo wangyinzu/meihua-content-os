@@ -1,0 +1,30 @@
+name: Run-owned AI gate cleanup
+on:
+  workflow_run:
+    workflows: ['Weekly 14-candidate content cycle', 'Manual Weekly slot recovery', 'Manual new 7-day content batch']
+    types: [completed]
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: meihua-content-os-state
+  queue: max
+  cancel-in-progress: false
+jobs:
+  close:
+    if: ${{ github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FINISHED_RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Close only a completed run's AI gate
+        run: python cloud_weekly_gate.py cleanup --run-id "$FINISHED_RUN_ID"
+      - name: Refresh the final read projection
+        if: always()
+        run: gh workflow run control-center-projection.yml --ref main

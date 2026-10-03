@@ -157,5 +157,5 @@ jobs:
         if: always() && steps.authorize.outcome == 'success'
         run: python -c "from pathlib import Path;from persistence import GitHubBranchStore,export_state;GitHubBranchStore().save(export_state(Path('runtime')))"
       - name: Close run-owned AI gate
-        if: always() && steps.open_gate.outcome == 'success'
+        if: always() && steps.open_gate.outcome != 'skipped'
         run: python cloud_weekly_gate.py off --run-id '${{ github.run_id }}'

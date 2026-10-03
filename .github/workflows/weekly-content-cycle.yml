@@ -83,7 +83,7 @@ jobs:
         if: steps.autonomy.outputs.enabled == 'true'
       - name: Regression before production
         if: steps.autonomy.outputs.enabled == 'true'
-        run: python -m unittest test_weekly_automation test_ai_guardrails test_budget_resume test_image_policy test_six_project_production test_cloud_control_gate test_provider_smoke test_ai.AITests.test_http_failure_records_only_redacted_error_fields test_ai.AITests.test_http_failure_without_json_still_records_status
+        run: python -m unittest test_weekly_automation test_ai_guardrails test_budget_resume test_image_policy test_six_project_production test_cloud_control_gate test_cloud_weekly_gate test_provider_429 test_provider_smoke test_ai.AITests.test_http_failure_records_only_redacted_error_fields test_ai.AITests.test_http_failure_without_json_still_records_status
       - name: Detect reusable production checkpoint before Supply
         if: steps.autonomy.outputs.enabled == 'true'
         id: reuse

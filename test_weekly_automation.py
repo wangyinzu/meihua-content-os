@@ -534,13 +534,14 @@ class WeeklyAutomationTests(unittest.TestCase):
         plan=create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
         def fail(app,pid,now,auto_approve,automated):
             calls.append(pid)
+            if pid!=self.ids[0]:return self.producer(app,pid,now,auto_approve,automated)
             app.production_progress={'stage':'review_batch_2','last_successful_stage':'review_batch_1'}
             raise AIUnavailable('http_429','HTTPError')
         with patch.dict(os.environ,{'GITHUB_RUN_ID':'failed-weekly-run'}),patch('weekly_automation.replenish_unique_candidates') as discover:
             for _ in range(2):
                 with self.assertRaisesRegex(RuntimeError,'provider_recovery_attempts_exhausted:http_429'):
                     run(self.root,self.now,fail,persist=False)
-        self.assertEqual(calls,[self.ids[0],self.ids[0]]);discover.assert_not_called()
+        self.assertEqual(calls,[self.ids[0],self.ids[0],*self.ids[1:]]);discover.assert_not_called()
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
         failure=self.app.db.execute('SELECT * FROM weekly_slot_failures').fetchone()
@@ -555,11 +556,13 @@ class WeeklyAutomationTests(unittest.TestCase):
         from model_adapter import AIUnavailable
         create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
         def exhausted(app,pid,now,auto_approve,automated):
-            calls.append(pid);raise AIUnavailable('transient_resume_attempts_exhausted')
+            calls.append(pid)
+            if pid!=self.ids[0]:return self.producer(app,pid,now,auto_approve,automated)
+            raise AIUnavailable('transient_resume_attempts_exhausted')
         with patch('weekly_automation.replenish_unique_candidates') as discover:
             with self.assertRaisesRegex(RuntimeError,'provider_recovery_attempts_exhausted:transient_resume_attempts_exhausted'):
                 run(self.root,self.now,exhausted,persist=False)
-        self.assertEqual(calls,[self.ids[0],self.ids[0]]);discover.assert_not_called()
+        self.assertEqual(calls,[self.ids[0],self.ids[0],*self.ids[1:]]);discover.assert_not_called()
         from live_ai_dry_run import PreparationRuntime
         self.app=PreparationRuntime(self.root/'live_ai')
     def test_projection_reports_auto_repairing_and_repaired_slots(self):
@@ -594,6 +597,50 @@ class WeeklyAutomationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'recovery_slots_not_recoverable'):
             run(self.root,self.now,lambda *args,**kwargs:calls.append(args),persist=False,recovery=True,plan_id=plan,slot_numbers=[1])
         self.assertEqual(calls,[])
+    def test_recovery_continues_existing_pending_slots_without_discovery_or_new_plan(self):
+        plan=create_plan(self.app,self.ids,self.now)
+        self.app.db.execute('UPDATE weekly_plans SET state="recoverable",completed=4,failed=1 WHERE id=?',(plan,))
+        self.app.db.execute('UPDATE weekly_slots SET status="production_complete",content_id="MH-existing" WHERE plan_id=? AND ordinal<4',(plan,))
+        self.app.db.execute('UPDATE weekly_slots SET status="recoverable" WHERE plan_id=? AND ordinal=4',(plan,))
+        self.app.db.commit();self.app.close();calls=[]
+        def producer(app,pid,now,auto_approve,automated):
+            self.assertFalse(automated);calls.append(pid)
+            return {'project_id':pid,'content_id':'MH-'+pid,'status':'production_complete'}
+        with patch('weekly_automation.replenish_unique_candidates') as discover:
+            result=run(self.root,self.now,producer,persist=False,recovery=True,plan_id=plan,slot_numbers=[5],continue_pending=True,preserve_projects=True)
+        discover.assert_not_called();self.assertEqual(calls,self.ids[4:])
+        self.assertEqual((result['plan_id'],result['completed'],result['failed']),(plan,14,0))
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],1)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots').fetchone()[0],14)
+        rows=self.app.db.execute('SELECT project_id,content_id FROM weekly_slots ORDER BY ordinal').fetchall()
+        self.assertEqual([row['project_id'] for row in rows],self.ids)
+        self.assertTrue(all(row['content_id']=='MH-existing' for row in rows[:4]))
+    def test_confirmed_hard_quota_stops_without_retry_or_discovery(self):
+        from model_adapter import AIUnavailable
+        create_plan(self.app,self.ids,self.now);self.app.close();calls=[]
+        def fail(app,pid,now,auto_approve,automated):
+            calls.append(pid);raise AIUnavailable('provider_hard_quota:insufficient_quota','HTTPError')
+        with patch('weekly_automation.replenish_unique_candidates') as discover:
+            with self.assertRaisesRegex(RuntimeError,'provider_hard_quota:insufficient_quota'):
+                run(self.root,self.now,fail,persist=False)
+        discover.assert_not_called();self.assertEqual(calls,[self.ids[0]])
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+    def test_preserved_project_recovery_cannot_discover_replacements(self):
+        from model_adapter import AIUnavailable
+        plan=create_plan(self.app,self.ids,self.now)
+        self.app.db.execute('UPDATE weekly_plans SET state="recoverable" WHERE id=?',(plan,))
+        self.app.db.execute('UPDATE weekly_slots SET status="recoverable" WHERE plan_id=? AND ordinal=0',(plan,))
+        self.app.db.commit();self.app.close()
+        def fail(*args,**kwargs):raise AIUnavailable('invalid_independent_review')
+        with patch('weekly_automation.replenish_unique_candidates') as discover:
+            with self.assertRaisesRegex(RuntimeError,'existing_project_recovery_attempts_exhausted:invalid_independent_review'):
+                run(self.root,self.now,fail,persist=False,recovery=True,plan_id=plan,slot_numbers=[1],preserve_projects=True)
+        discover.assert_not_called()
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
     def test_content_recovery_reuses_only_selected_completed_slots(self):
         plan=create_plan(self.app,self.ids,self.now)
         self.app.db.execute('UPDATE weekly_plans SET state="production_complete" WHERE id=?',(plan,))

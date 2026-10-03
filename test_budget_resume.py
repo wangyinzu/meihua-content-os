@@ -194,9 +194,9 @@ class BudgetResumeTests(UpstreamTests):
             return {'status':'completed','usage':{'input_tokens':1,'output_tokens':1},'output':[{'type':'message','content':[{'type':'output_text','text':'{"ok":true}'}]}]}
         adapter=ResponsesAdapter(self.app,transport=reply,sleeper=lambda _:None)
         adapter.config['maximum_attempts']=1
-        with self.assertRaisesRegex(AIUnavailable,'http_429'):resume_call(adapter,'editor','main',{},self.now,'JSON')
         result=resume_call(adapter,'editor','main',{},self.now,'JSON')
-        self.assertEqual(result,resume_call(adapter,'editor','main',{},self.now,'JSON'))
+        cached=resume_call(adapter,'editor','main',{},self.now,'JSON')
+        self.assertEqual(result[0],cached[0]);self.assertEqual(result[1][-1:],cached[1])
         self.assertEqual(len(calls),2)
     def test_internal_gate_error_keeps_specific_code(self):
         def blocked(*args):raise AIUnavailable('cloud_ai_disabled')

@@ -9,7 +9,8 @@ import uuid
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
-from datetime import timedelta,timezone
+from datetime import datetime,timedelta,timezone
+from email.utils import parsedate_to_datetime
 from content_os import dump, digest
 from pipeline import iso
 from upstream_errors import SupplierUpstreamError, is_upstream_failure, classify_id_mismatch
@@ -90,24 +91,81 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): raise AIUnavailable('redirect_rejected')
 
 
+def redact_error(value):
+    if isinstance(value,dict):
+        return {str(k):('[redacted]' if re.search(r'(?i)authorization|api.?key|(?:access|refresh|auth|api|id|session)[_-]?token|password|secret|cookie',str(k)) or str(k).lower()=='token'
+                       else '[omitted]' if str(k).lower() in ('request','input','messages','instructions','prompt')
+                       else redact_error(v)) for k,v in value.items()}
+    if isinstance(value,list):return [redact_error(v) for v in value]
+    if not isinstance(value,str):return value
+    for name,secret in os.environ.items():
+        if re.search(r'(API_KEY|TOKEN|SECRET|PASSWORD)$',name) and secret:value=value.replace(secret,'[redacted]')
+    return re.sub(r'(?i)Bearer\s+[^\s"\\,<>]+|(?:sk-|ghp_|github_pat_)[\w-]+','[redacted]',value)
+
+
+def classify_429(detail):
+    fields=' '.join(str(detail.get(k,'')) for k in ('code','type','message')).lower()
+    codes={str(detail.get(k,'')).lower() for k in ('code','type')}
+    for code in ('insufficient_quota','billing_hard_limit_reached','billing_not_active','account_quota_exceeded'):
+        if code in codes:return {'kind':'hard_quota','basis':code}
+    for kind,pattern in (('tpm',r'tokens per (?:min|minute)|\btpm\b|token.?rate.?limit'),
+                         ('rpm',r'requests per (?:min|minute)|\brpm\b|request.?rate.?limit'),
+                         ('concurrency',r'concurrent|concurrency|并发'),
+                         ('model_limit',r'model.?limit|model.?rate.?limit')):
+        if re.search(pattern,fields):return {'kind':kind,'basis':'provider_error'}
+    headers=detail.get('rate_limit_headers',{})
+    for kind,suffix in (('tpm','tokens'),('rpm','requests')):
+        if headers.get('x-ratelimit-remaining-'+suffix)=='0':return {'kind':kind,'basis':'provider_remaining_header'}
+    return {'kind':'rate_limit_unknown','basis':'http_429_without_specific_limit'}
+
+
 def http_error_detail(exc):
     detail={'http_status':exc.code}
     try:
-        error=json.loads(exc.read(4097)).get('error',{})
+        raw=exc.read(16385);text=raw[:16384].decode('utf-8','replace')
+        try:body=json.loads(text)
+        except ValueError:body=text
+        if exc.code==429:detail.update(body=redact_error(body),body_truncated=len(raw)>16384)
+        error=body.get('error',{}) if isinstance(body,dict) else {}
         if isinstance(error,dict):
             for field in ('code','type','message'):
                 value=error.get(field)
                 if not isinstance(value,str):continue
-                for name,secret in os.environ.items():
-                    if re.search(r'(API_KEY|TOKEN|SECRET|PASSWORD)$',name) and secret:
-                        value=value.replace(secret,'[redacted]')
-                value=re.sub(r'(?i)Bearer\s+\S+|sk-[\w-]+','[redacted]',value)
-                detail[field]=value[:500]
+                detail[field]=redact_error(value)[:500]
     except (AttributeError,ValueError,TypeError,OSError):pass
     retry_after=(exc.headers or {}).get('Retry-After','')
     if retry_after.isascii() and retry_after.isdigit() and len(retry_after)<=5:
         detail['retry_after_seconds']=int(retry_after)
+    elif retry_after:
+        try:detail['retry_after_seconds']=max(0,math.ceil((parsedate_to_datetime(retry_after)-datetime.now(timezone.utc)).total_seconds()))
+        except (ValueError,TypeError,OverflowError):pass
+    else:
+        try:
+            milliseconds=float((exc.headers or {}).get('retry-after-ms',(exc.headers or {}).get('x-ms-retry-after-ms','')))
+            if math.isfinite(milliseconds) and milliseconds>=0:detail['retry_after_seconds']=math.ceil(milliseconds/1000)
+        except (ValueError,TypeError):pass
+    if exc.code==429:
+        detail['received_at']=iso(datetime.now(timezone.utc))
+        detail['rate_limit_headers']={str(k).lower():redact_error(str(v))[:500] for k,v in (exc.headers or {}).items()
+            if re.match(r'(?i)^(?:x-|x-ms-)?ratelimit-(?:limit|remaining|reset)(?:-requests|-tokens|-rpm|-tpm|-concurrency)?$',str(k))
+            or str(k).lower() in ('retry-after','retry-after-ms','x-ms-retry-after-ms','x-request-id','request-id')}
+        detail['classification']=classify_429(detail)
     return detail
+
+
+def request_rate_context(app,cid,model,admission,reserve):
+    now=datetime.now(timezone.utc)
+    rows=app.db.execute('SELECT id,at,reserved_tokens,input_tokens,total_tokens,state,run_id FROM ai_calls WHERE environment=? AND at>=? ORDER BY at',
+                       (app.environment,iso(now-timedelta(minutes=1)))).fetchall()
+    prior=app.db.execute('SELECT at FROM ai_calls WHERE environment=? AND id<>? ORDER BY at DESC LIMIT 1',(app.environment,cid)).fetchone()
+    return {'model':model,'estimated_input_tokens':admission.get('estimated_input_tokens') if admission else None,
+            'max_output_tokens':admission.get('max_output_tokens') if admission else None,'estimated_total_tokens':reserve,
+            'observed_requests_last_60s':len(rows),'estimated_reserved_tokens_last_60s':sum(r['reserved_tokens'] for r in rows),
+            'reported_total_tokens_last_60s':sum(r['total_tokens'] or 0 for r in rows),
+            'seconds_since_previous_request':round((now-datetime.fromisoformat(prior['at'])).total_seconds(),3) if prior else None,
+            'current_process_concurrency':1,
+            'inflight_records_current_run':sum(r['state']=='inflight' and r['run_id']==app.ai_run_id for r in rows),
+            'observation_scope':'local environment ledger; account-wide RPM/TPM/concurrency unknown'}
 
 
 class ResponsesAdapter:
@@ -161,6 +219,11 @@ class ResponsesAdapter:
             opts=dict(getattr(self.app,'ai_call_options',{}));opts.update(options)
             try:
                 admission=plan(self.app,ALIASES.get(task,task),tier,provider,primary,instruction,context,images,self.config,opts)
+                if opts.get('force_regenerate'):
+                    retries=self.app.db.execute('SELECT c.state,c.error_code FROM ai_call_admission a JOIN ai_calls c ON c.id=a.call_id WHERE a.cache_key=? AND c.run_id=? ORDER BY c.at DESC',
+                        (admission['cache_key'],admission['run_id'])).fetchall()
+                    if len(retries)>=3 and retries[0]['state']=='failed' and retries[0]['error_code']=='http_429':
+                        raise AIUnavailable('transient_resume_attempts_exhausted')
                 reuse=cached(self.app,admission)
                 if reuse:return reuse
                 if opts.get('cache_only'):raise AIUnavailable('required_cached_result_missing_or_changed')
@@ -182,9 +245,10 @@ class ResponsesAdapter:
         call_ids=[]
         attempt_limit=getattr(self,'upstream_attempt_limit',3)
         if type(attempt_limit) is not int or not 1<=attempt_limit<=3:raise AIUnavailable('invalid_upstream_attempt_limit')
-        upstream_retries=0;upstream_model=None
+        upstream_retries=0;upstream_model=None;rate_limit_model=None
         for attempt in range(max(self.config['maximum_attempts'],3)):
-            model=upstream_model or models[min(attempt,len(models)-1)]
+            model=rate_limit_model or upstream_model or models[min(attempt,len(models)-1)]
+            rate_limit_model=None
             if attempt and admission:
                 # Re-evaluate time, token and cost limits after every backoff.
                 try:
@@ -231,6 +295,7 @@ class ResponsesAdapter:
             parts=urlsplit(os.environ.get('AI_BASE_URL',''))
             safe_base=(parts.scheme+'://'+(parts.hostname or '')+parts.path) if not parts.username and not parts.password else '[invalid]'
             with self.app.db:self.app.db.execute('INSERT INTO ai_call_details(call_id,base_url,reasoning_effort,attempt,fallback) VALUES(?,?,?,?,?)',(cid,safe_base,effort,attempt+1,int(model!=primary)))
+            request_context=request_rate_context(self.app,cid,model,admission,reserve)
             started=time.monotonic()
             try:
                 result=self.transport(model,instruction,context,images)
@@ -269,19 +334,39 @@ class ResponsesAdapter:
                 return value,call_ids
             except Exception as exc:
                 with self.app.db:self.app.db.execute('UPDATE ai_call_details SET latency_ms=? WHERE call_id=?',(round((time.monotonic()-started)*1000),cid))
+                error_detail=None
                 if isinstance(exc,urllib.error.HTTPError):
-                    with self.app.db:self.app.db.execute('UPDATE ai_call_details SET error_detail=? WHERE call_id=?',(dump(http_error_detail(exc)),cid))
+                    error_detail=http_error_detail(exc)
+                    if exc.code==429:error_detail['request']=request_context
                 code='upstream_error' if isinstance(exc,SupplierUpstreamError) else (str(exc) if isinstance(exc,AIUnavailable) and str(exc) else (('http_'+str(exc.code)) if isinstance(exc,urllib.error.HTTPError) else ('invalid_model_json' if isinstance(exc,(ValueError,TypeError)) else type(exc).__name__)))
+                limited=isinstance(exc,urllib.error.HTTPError) and exc.code==429
+                hard_quota=limited and error_detail['classification']['kind']=='hard_quota'
+                if hard_quota:code='provider_hard_quota:'+error_detail['classification']['basis']
                 not_sent=isinstance(exc,AIUnavailable) and code in ('cloud_ai_disabled','invalid_https_base_url','pending_ai_credentials')
-                with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=?,reserved_cost=CASE WHEN ? THEN NULL ELSE reserved_cost END WHERE id=?',(code,int(not_sent),cid))
+                with self.app.db:self.app.db.execute('UPDATE ai_calls SET state="failed",error_code=?,reserved_cost=CASE WHEN ? THEN NULL ELSE reserved_cost END WHERE id=?',(code,int(not_sent or limited),cid))
+                if limited:
+                    current_attempts=self.app.db.execute('SELECT COUNT(*) FROM ai_call_admission a JOIN ai_calls c ON c.id=a.call_id WHERE a.cache_key=? AND c.run_id=?',
+                        (admission['cache_key'],admission['run_id'])).fetchone()[0] if admission else attempt+1
+                    retry_after=error_detail.get('retry_after_seconds',0)
+                    limit=3 if admission else self.config['maximum_attempts']
+                    can_retry=not hard_quota and current_attempts<limit and attempt+1<attempt_limit and retry_after<=120
+                    delay=max(min(10*2**(current_attempts-1),60) if admission else min(2**attempt,4),retry_after) if can_retry else None
+                    error_detail.update(attempts_current_run=current_attempts,retry_delay_seconds=delay,
+                        retry_stop_reason='hard_quota' if hard_quota else 'retry_after_exceeds_safety_limit' if retry_after>120 else 'attempt_limit' if not can_retry else None)
+                    with self.app.db:self.app.db.execute('UPDATE ai_call_details SET error_detail=? WHERE call_id=?',(dump(error_detail),cid))
+                    if not can_retry:raise AIUnavailable(code,type(exc).__name__) from None
+                    if admission:rate_limit_model=model  # Only the next rate retry is pinned; ordinary fallback remains unchanged.
+                    self.sleep(delay)
+                    continue
+                if error_detail is not None:
+                    with self.app.db:self.app.db.execute('UPDATE ai_call_details SET error_detail=? WHERE call_id=?',(dump(error_detail),cid))
                 if isinstance(exc,SupplierUpstreamError):
                     if upstream_retries>=2 or attempt+1>=attempt_limit:raise AIUnavailable(code) from None
                     upstream_model=model
                     self.sleep(2**upstream_retries)
                     upstream_retries+=1
                     continue
-                # Persist only bounded, redacted error fields; never raw bodies or request headers.
-                retry=isinstance(exc,urllib.error.HTTPError) and (exc.code==429 or 500<=exc.code<600)
+                retry=isinstance(exc,urllib.error.HTTPError) and 500<=exc.code<600
                 retry=retry or (not isinstance(exc,urllib.error.HTTPError) and isinstance(exc,(TimeoutError,urllib.error.URLError)))
                 if not retry or attempt+1>=self.config['maximum_attempts']:raise AIUnavailable(code,type(exc).__name__) from None
                 self.sleep(min(2**attempt,4))

@@ -86,7 +86,8 @@ class AITests(unittest.TestCase):
         adapter=self.adapter(fail);adapter.config['maximum_attempts']=1
         with self.assertRaisesRegex(AIUnavailable,'http_429'):adapter.call('editor','main',{},self.now,'JSON')
         detail=json.loads(self.app.db.execute('SELECT error_detail FROM ai_call_details').fetchone()[0])
-        self.assertEqual(detail,{'http_status':429,'code':'rate_limit_exceeded','type':'requests','message':'[redacted] [redacted]','retry_after_seconds':30})
+        self.assertEqual({k:detail[k] for k in ('http_status','code','type','message','retry_after_seconds')},
+                         {'http_status':429,'code':'rate_limit_exceeded','type':'requests','message':'[redacted] [redacted]','retry_after_seconds':30})
         self.assertNotIn('DO_NOT_STORE',str(detail))
     def test_http_failure_without_json_still_records_status(self):
         def fail(*args):raise urllib.error.HTTPError('url',503,'secret',{},io.BytesIO(b'<html>not JSON</html>'))
