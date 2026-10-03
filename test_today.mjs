@@ -38,5 +38,5 @@ state=makeState();state.origin={...state.origin,kind:'public_snapshot',writable:
 vm.runInContext('load=async()=>{window.loads=(window.loads||0)+1;data=window.nextState}',context);poll.fn();
 assert.equal(context.window.loads,1);assert.match(vm.runInContext('today()',context),/轮询后完成的项目/);checks++;
 context.document.hidden=true;poll.fn();assert.equal(context.window.loads,1);context.document.hidden=false;element('#detail').open=true;poll.fn();assert.equal(context.window.loads,1);element('#detail').open=false;context.window.nextState.origin={kind:'cloud_live',writable:true};poll.fn();assert.equal(context.window.loads,1);checks++;
-assert.equal(requests,0);assert.match(readFileSync(new URL('./control-center/index.html',import.meta.url),'utf8'),/app\.js\?v=today-batch-20261003/);checks++;
+assert.equal(requests,0);assert.match(readFileSync(new URL('./control-center/index.html',import.meta.url),'utf8'),/app\.js\?v=today-batch-20261003-v2/);checks++;
 console.log(`Today isolated UI: ${checks} checks passed; no backend or Provider requests`);
