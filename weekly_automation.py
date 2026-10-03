@@ -298,18 +298,28 @@ def supply(root,now=None,force=False,inventory_only=False):
     public=init_mock(root/'public_test',base=root,count=0);app=PreparationRuntime(root/'live_ai')
     try:
         schema(app);current=active(app)
-        if current and current['state']!='supplying':return {'state':current['state'],'plan_id':current['id'],'reused':True}
+        if not current and not inventory_only:
+            current=app.db.execute('''SELECT p.* FROM weekly_plans p WHERE p.state='insufficient_unique_inventory'
+                AND NOT EXISTS(SELECT 1 FROM manual_weekly_batches m WHERE m.plan_id=p.id)
+                AND NOT EXISTS(SELECT 1 FROM weekly_slots s WHERE s.plan_id=p.id)
+                ORDER BY p.week_start DESC LIMIT 1''').fetchone()
+        if current and current['state'] not in ('supplying','insufficient_unique_inventory'):
+            return {'state':current['state'],'plan_id':current['id'],'reused':True}
         if not current:
             if not force and now.astimezone(TZ).weekday()!=SUPPLY_WEEKDAY:return {'state':'not_due'}
             if not inventory_only:create_supply_checkpoint(app,now)
-        qualified=replenish_unique_candidates(public,app,now)
+        elif current['state']=='insufficient_unique_inventory':
+            with app.db:
+                app.db.execute('UPDATE weekly_plans SET state="supplying",updated_at=?,error=NULL WHERE id=?',(utcnow(),current['id']))
+                app.event('weekly_supply_resumed',{'plan_id':current['id'],'week_start':current['week_start']})
+        discovery={};qualified=replenish_unique_candidates(public,app,now,discovery)
         if len(qualified)<14:
             ident=current['id'] if current else 'week-'+next_monday(now).isoformat()
             with app.db:
                 missing=max(0,14-len(qualified));error=f'{len(qualified)} unique projects available; 14 required; missing {missing}'
                 app.db.execute('UPDATE weekly_plans SET state="insufficient_unique_inventory",updated_at=?,error=? WHERE id=?',(utcnow(),error,ident))
-                app.event('weekly_supply_insufficient',{'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14,'missing':missing})
-            return {'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14,'missing':missing,'error':error}
+                app.event('weekly_supply_insufficient',{'plan_id':ident,'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14,'missing':missing,'discovery':discovery})
+            return {'state':'insufficient_unique_inventory','unique_candidates':len(qualified),'required':14,'missing':missing,'error':error,'discovery':discovery}
         if inventory_only:
             if current:
                 with app.db:app.db.execute('UPDATE weekly_plans SET state="supply_complete",updated_at=?,error=NULL WHERE id=?',(utcnow(),current['id']))
@@ -567,3 +577,4 @@ if __name__=='__main__':
         GitHubBranchStore().save(export_state(a.root))
     else:result=supply(a.root,force=a.force,inventory_only=a.inventory_only) if a.command=='supply' else run(a.root,recovery=a.recovery,plan_id=a.plan_id,slot_numbers=numbers,manual_run=a.manual_run,content_recovery=a.content_recovery) if a.command=='run' else execute(a.root,a.force,manual_run=a.manual_run)
     print(json.dumps(result,ensure_ascii=False))
+    if result.get('state')=='insufficient_unique_inventory':raise SystemExit(result.get('error') or 'insufficient_unique_inventory')

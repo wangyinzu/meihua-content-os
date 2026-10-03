@@ -221,6 +221,89 @@ class WeeklyAutomationTests(unittest.TestCase):
         self.assertEqual((checkpoint['id'],checkpoint['state']),(plan,'supplying'))
         create_plan(self.app,self.ids,self.now)
         self.assertEqual(active(self.app)['state'],'producing')
+    def test_insufficient_auto_supply_resumes_friday_without_replacing_plan(self):
+        thursday=datetime(2026,10,1,1,0,tzinfo=timezone.utc)
+        plan=create_supply_checkpoint(self.app,thursday)
+        started=self.app.db.execute('SELECT started_at FROM weekly_plans WHERE id=?',(plan,)).fetchone()[0]
+        with self.app.db:self.app.db.execute('UPDATE weekly_plans SET state="insufficient_unique_inventory" WHERE id=?',(plan,))
+        self.assertIsNone(active(self.app));self.app.close()
+        with patch('weekly_automation.init_mock',side_effect=lambda target,base,count:init_mock(target,Path(__file__).parent,count)), \
+             patch('weekly_automation.replenish_unique_candidates',return_value=self.ids) as replenish, \
+             patch('weekly_automation.transfer'):
+            result=supply(self.root,now=datetime(2026,10,2,1,0,tzinfo=timezone.utc))
+        self.assertEqual((result['state'],result['plan_id']),('producing',plan))
+        replenish.assert_called_once()
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],1)
+        row=self.app.db.execute('SELECT * FROM weekly_plans WHERE id=?',(plan,)).fetchone()
+        self.assertEqual((row['week_start'],row['started_at']),('2026-10-05',started))
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots WHERE plan_id=?',(plan,)).fetchone()[0],14)
+    def test_auto_supply_does_not_resume_a_blocked_manual_batch(self):
+        with patch('weekly_automation.durable_candidates',return_value=[]), \
+             patch('weekly_automation.replenish_unique_candidates',return_value=[]):
+            batch=create_manual_batch(self.root,'dddddddd-dddd-4ddd-8ddd-dddddddddddd','2026-10-05')
+        self.app.close()
+        with patch('weekly_automation.init_mock',side_effect=lambda target,base,count:init_mock(target,Path(__file__).parent,count)), \
+             patch('weekly_automation.replenish_unique_candidates') as replenish:
+            result=supply(self.root,now=datetime(2026,10,2,1,0,tzinfo=timezone.utc))
+        self.assertEqual(result,{'state':'not_due'});replenish.assert_not_called()
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(self.app.db.execute('SELECT state FROM weekly_plans WHERE id=?',(batch['plan_id'],)).fetchone()[0],'insufficient_unique_inventory')
+    def test_insufficient_auto_supply_records_remaining_gap_and_safety_stop(self):
+        plan=create_supply_checkpoint(self.app,datetime(2026,10,1,1,0,tzinfo=timezone.utc))
+        with self.app.db:self.app.db.execute('UPDATE weekly_plans SET state="insufficient_unique_inventory" WHERE id=?',(plan,))
+        self.app.close()
+        def replenish(public,app,now,diagnostics):
+            diagnostics.update(rounds=6,stop_reason='request_safety_limit',requests=1800)
+            return self.ids[:11]
+        with patch('weekly_automation.init_mock',side_effect=lambda target,base,count:init_mock(target,Path(__file__).parent,count)), \
+             patch('weekly_automation.replenish_unique_candidates',side_effect=replenish):
+            result=supply(self.root,now=datetime(2026,10,2,1,0,tzinfo=timezone.utc))
+        self.assertEqual((result['state'],result['missing']),('insufficient_unique_inventory',3))
+        self.assertEqual(result['discovery']['stop_reason'],'request_safety_limit')
+        from live_ai_dry_run import PreparationRuntime
+        self.app=PreparationRuntime(self.root/'live_ai')
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_plans').fetchone()[0],1)
+        self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM weekly_slots').fetchone()[0],0)
+        event=__import__('json').loads(self.app.db.execute('SELECT data FROM events WHERE kind="weekly_supply_insufficient" ORDER BY id DESC LIMIT 1').fetchone()[0])
+        self.assertEqual((event['plan_id'],event['discovery']['requests']),(plan,1800))
+    def test_supply_cli_exits_unsuccessfully_when_unique_inventory_is_insufficient(self):
+        import io,runpy
+        from contextlib import redirect_stdout
+        output=io.StringIO()
+        with patch('fixtures.init_mock',side_effect=lambda target,base,count:init_mock(target,Path(__file__).parent,count)), \
+             patch('six_project_production.durable_candidates',return_value=[]), \
+             patch('public_assets.discover',return_value={'inventory':{'candidate_project_ids':[]}}), \
+             patch('sys.argv',['weekly_automation.py','supply','--root',str(self.root),'--force']),redirect_stdout(output):
+            with self.assertRaises(SystemExit) as caught:
+                runpy.run_path(str(Path(__file__).parent/'weekly_automation.py'),run_name='__main__')
+        self.assertIn('missing 14',str(caught.exception.code))
+        self.assertIn('insufficient_unique_inventory',output.getvalue())
+    def test_weekly_workflow_verifies_restored_durable_checkpoint_before_ai(self):
+        import io,textwrap
+        from contextlib import redirect_stdout
+        plan=create_plan(self.app,self.ids,self.now)
+        with self.app.db:self.app.db.execute('UPDATE settings SET value=? WHERE key="environment"',(__import__('json').dumps('production'),))
+        self.app.config.update(ai_enabled=False,publishing_disabled=True)
+        self.app.config_path.write_text(__import__('json').dumps(self.app.config),encoding='utf-8')
+        (self.root/'live_ai/ai_config.json').write_text(__import__('json').dumps({'daily_cost':5,'weekly_cost':25,'dry_run_total_cost':25}),encoding='utf-8')
+        authorize_budget(self.root);payload=export_state(self.root)
+        runner=self.root/'workflow-check';runner.mkdir();restore_state(payload,runner/'runtime')
+        workflow=(Path(__file__).parent/'.github/workflows/weekly-content-cycle.yml').read_text(encoding='utf-8')
+        step=workflow.split('      - name: Verify durable budget migration and checkpoint before AI\n',1)[1]
+        script=textwrap.dedent(step.split('        run: |\n',1)[1].split('      - name:',1)[0])
+        script='\n'.join(script.strip().splitlines()[1:-1])
+        previous=Path.cwd()
+        try:
+            os.chdir(runner)
+            with patch.dict(os.environ,{'EXPECTED_PLAN_ID':plan,'EXPECTED_REUSE_PLAN_ID':plan}), \
+                 patch('persistence.GitHubBranchStore') as store,redirect_stdout(io.StringIO()) as output:
+                store.return_value.load.return_value=payload
+                exec(compile(script,'weekly-workflow-durable-verification','exec'),{})
+            self.assertIn('verified durable token_budget_version=2',output.getvalue())
+        finally:os.chdir(previous)
     def test_supply_persists_newly_qualified_discovery_candidates(self):
         self.app.close()
         from live_ai_dry_run import PreparationRuntime

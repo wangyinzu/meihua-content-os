@@ -135,7 +135,8 @@ jobs:
           EXPECTED_REUSE_PLAN_ID: ${{ steps.reuse.outputs.plan_id }}
         run: |
           python - <<'PY'
-          import os,sqlite3
+          import json,os,sqlite3
+          from pathlib import Path
           from persistence import GitHubBranchStore
           plan_id=os.environ['EXPECTED_PLAN_ID']
           if not plan_id:raise SystemExit('active_weekly_checkpoint_missing')
