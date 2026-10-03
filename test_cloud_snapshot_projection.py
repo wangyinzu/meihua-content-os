@@ -162,6 +162,12 @@ def test_public_today_records_recent_runs_without_reusing_stale_runs():
     assert public_snapshot({}, {'cloud_runs':runs},control)['cloud_runs']==[]
 
 
+def test_projection_workflow_can_read_production_run_metadata():
+    from pathlib import Path
+    workflow=(Path(__file__).parent/'.github/workflows/control-center-projection.yml').read_text(encoding='utf-8')
+    assert '  actions: read\n' in workflow
+
+
 def load_tests(loader,tests,pattern):
     import unittest
     return unittest.TestSuite(unittest.FunctionTestCase(value) for name,value in sorted(globals().items()) if name.startswith('test_') and callable(value))

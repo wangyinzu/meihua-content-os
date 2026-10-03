@@ -6,6 +6,7 @@ on:
     types: [completed]
 permissions:
   contents: write
+  actions: read
 concurrency:
   group: control-center-read-projection
   cancel-in-progress: false
