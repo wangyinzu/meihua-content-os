@@ -72,6 +72,12 @@ class Runtime(OS):
             if hasattr(a, 'close'): a.close()
         super().close()
 
+    def event(self,kind,data):
+        super().event(kind,data)
+        if kind=='weekly_slot_updated':
+            from learning import sync_production
+            sync_production(self)
+
     def adapter(self, platform):
         if platform not in self.adapter_cache:
             from provider_contract import official_adapter

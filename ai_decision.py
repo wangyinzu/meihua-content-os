@@ -20,10 +20,11 @@ Missing commercial-use or redistribution evidence is a publication-only rights_p
 Use actual history, platform differences and comparable analytics. Explain uncertainty and missing data.
 Describe visible composition as interpretation, never infer project facts from an image.
 Final title/body must not contain public-source titles, source-page references, or production-process language such as “根据素材”. Start with a specific visible design feature, not a generic “这组图片” opening. Vary sentence structure across projects; use only verified facts and visible observations.
+Use long_term_memory.production_quality for accepted visual/copy examples and prior production mistakes. Do not copy earlier openings; apply lessons only when supported by the current project's images/facts. Unpublished completed content is internal quality evidence, never audience feedback, market performance or an established strategy.
 '''
 
 def copy_opening(body):
-    line=re.split(r'[。！？!?\n]',body.strip(),maxsplit=1)[0]
+    line=re.split(r'[。！？!?\n]|\.(?:\s|$)',body.strip(),maxsplit=1)[0]
     return re.sub(r'[\s，。！？：:、“”"\'（）()【】\[\]·—-]+','',line).casefold()
 
 
@@ -77,19 +78,16 @@ def context(app):
     snapshots=[dict(r) for r in app.db.execute('SELECT s.job_id,s.window,s.collected_at,s.quality,s.data FROM snapshots s JOIN publish_jobs j ON j.id=s.job_id WHERE j.environment=? ORDER BY collected_at DESC LIMIT 300',(app.environment,))]
     for row in snapshots:row['data']=json.loads(row['data'])
     snapshots=[r for r in snapshots if r['data'].get('source')==('official' if app.environment=='production' else 'mock')]
-    openings=[]
-    for row in app.db.execute('SELECT data FROM revisions ORDER BY created_at DESC LIMIT 80'):
-        draft=json.loads(row['data'])
-        if isinstance(draft.get('body'),str):openings.append(copy_opening(draft['body']))
+    from learning import context as learning_context, copy_history_context, version_definition
+    memory=learning_context(app)
     data={'environment':app.environment,'account_bible':app.rows('rules'),
           'history':app.rows('history'),'eligible_projects':eligible,'blocked_projects':blocked,
-          'recent_copy_openings':[x for x in openings if x],
+          **copy_history_context(app,memory),
           'queue':[dict(r) for r in app.db.execute('SELECT * FROM queue ORDER BY day DESC LIMIT 28')],
           'snapshots':snapshots,'strategy_weights':app.setting('strategy_weights') or {},
           'platforms':{pl: {'handle':app.account(pl).get('handle'),'integration':app.adapter(pl).capabilities()['status']} for pl in ('douyin','xiaohongshu')},
           'data_note':'History and analytics may be incomplete; no extrapolated metrics.'}
-    from learning import context as learning_context, version_definition
-    data['long_term_memory']=learning_context(app)
+    data['long_term_memory']=memory
     data['prompt_version']=version_definition(app,'editorial_prompt',{'policy':POLICY,'version':'v1-evidence-memory'})
     return data
 
@@ -152,7 +150,7 @@ def validate_editor(result, data):
             raise AIUnavailable('internal_source_language_in_final_copy')
         if re.match(r'^这组图片',draft['body'].strip()):raise AIUnavailable('generic_copy_opening')
         opening=copy_opening(draft['body'])
-        if opening and opening in data.get('recent_copy_openings',[]):raise AIUnavailable('repeated_copy_opening')
+        if opening and (opening in data.get('recent_copy_openings',[]) or digest(opening) in data.get('recent_copy_opening_hashes',[])):raise AIUnavailable('repeated_copy_opening')
         ids=draft.get('asset_ids',[])
         if len(ids)<9 or len(ids)!=len(set(ids)) or not set(ids)<=allowed_assets or draft.get('cover_asset') not in ids:
             raise AIUnavailable('invalid_asset_selection')

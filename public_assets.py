@@ -466,7 +466,7 @@ def ingest(app,client,url,config):
             'asset_rejections':asset_rejections,'download_errors':download_errors,'existing_project':bool(existing)}
 
 
-def collect(app,client=None,force=False):
+def collect(app,client=None,force=False,production_memory=None):
     if app.environment not in ('mock','production'):raise ValueError('public_collection_environment_unsupported')
     config=DEFAULT|app.config.get('public_collection',{})
     config['images_per_project']=max(16,config['images_per_project'])
@@ -482,6 +482,8 @@ def collect(app,client=None,force=False):
     _requeue_missing_active_media(app,processed,{urlsplit(s).netloc for s in active_source_urls()})
     pending={host:list(dict.fromkeys(urls)) for host,urls in checkpoint.get('pending',{}).items()}
     sources=list(config['sources'])
+    if production_memory:
+        sources.sort(key=lambda s:production_memory['source_preferences'].get((urlsplit(s).hostname or '').removeprefix('www.'),0),reverse=True)
     # Resume at the saved source cursor; pending project URLs survive batches.
     cursor=checkpoint.get('source_cursor')
     if cursor:

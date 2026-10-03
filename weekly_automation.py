@@ -149,12 +149,14 @@ def replenish_unique_candidates(public,app,now,diagnostics=None,required_count=1
     if type(required_count) is not int or required_count<1:raise ValueError('invalid_unique_candidate_target')
     client=client or PublicClient(min(2048,collection['daily_download_mb'])*1024**2)
     qualified=durable_candidates(public,history_app=app,now=now)
+    from learning import production_context
+    production_memory=production_context(app)
     store=None;synced=set();rounds=0;result_statuses={};image_rejections={};asset_rejections={};candidate_rejections={};skip_reasons={};round_details=[];stop_reason=None
     while len(qualified)<required_count and len(public.rows('projects'))<min(120,collection.get('max_inventory_projects',30)) \
             and client.requests<client.MAX_REQUESTS and client.bytes<client.budget:
         checkpoint_pathname=checkpoint_path(public)
         checkpoint_before=json.loads(checkpoint_pathname.read_text(encoding='utf-8')) if checkpoint_pathname.exists() else {}
-        report=discover(public,client=client,force=False)
+        report=discover(public,client=client,force=False,production_memory=production_memory)
         rounds+=1
         round_statuses={};round_rejections={};round_assets={};round_candidate_rejections={};round_skips={}
         for result in report.get('results',[]):

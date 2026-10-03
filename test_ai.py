@@ -6,11 +6,12 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 from unittest.mock import patch
 from fixtures import init_mock
+from content_os import dump,digest
 from model_adapter import ResponsesAdapter,MockModelAdapter,AIUnavailable,AIBudgetExceeded,usage
-from ai_decision import run,context,validate_editor,decision_valid
+from ai_decision import run,context,validate_editor,decision_valid,copy_opening
 
 
 ENV={'AI_PROVIDER':'openai_compatible','AI_BASE_URL':'https://example.invalid/v1','AI_API_KEY':'SENSITIVE_TEST_KEY',
@@ -104,6 +105,61 @@ class AITests(unittest.TestCase):
         self.assertEqual(run(self.app,self.now)['state'],'already_attempted')
         self.assertEqual(self.app.db.execute('SELECT COUNT(*) FROM ai_decisions').fetchone()[0],1)
         self.assertEqual(self.app.review(self.app.generate('villa-dr'),'douyin')['rights_status'],'rights_pending')
+    def test_initial_templates_are_not_recent_production_copy(self):
+        data=context(self.app)
+        self.assertGreater(self.app.db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0],0)
+        self.assertEqual(data['recent_copy_openings'],[])
+        result,_=MockModelAdapter(self.app).call('editor','main',data,self.now,'JSON')
+        validate_editor(result,data)
+    def test_final_copy_validator_still_rejects_repeated_generic_and_internal_copy(self):
+        data=context(self.app)
+        result,_=MockModelAdapter(self.app).call('editor','main',data,self.now,'JSON')
+        for body,reason in [('这组图片展示了空间。','generic_copy_opening'),
+                            ('公开来源标题：项目','internal_source_language_in_final_copy')]:
+            with self.subTest(reason=reason):
+                invalid=copy.deepcopy(result);invalid['platforms']['douyin']['body']=body
+                with self.assertRaisesRegex(AIUnavailable,reason):validate_editor(invalid,data)
+        history=dict(data,recent_copy_openings=[copy_opening(result['platforms']['douyin']['body'])])
+        with self.assertRaisesRegex(AIUnavailable,'repeated_copy_opening'):validate_editor(result,history)
+    def test_confirmed_mock_publish_history_still_blocks_repeated_opening(self):
+        data=context(self.app)
+        result,_=MockModelAdapter(self.app).call('editor','main',data,self.now,'JSON')
+        self.app.prepare(self.now)
+        self.app.publish_due(self.now+timedelta(days=16))
+        self.assertGreater(self.app.db.execute('SELECT COUNT(*) FROM publish_jobs WHERE state="published"').fetchone()[0],0)
+        history=context(self.app)['recent_copy_openings']
+        self.assertIn(copy_opening(result['platforms']['douyin']['body']),history)
+        with self.assertRaisesRegex(AIUnavailable,'repeated_copy_opening'):
+            validate_editor(result,dict(data,recent_copy_openings=history))
+    def test_copy_opening_splits_english_sentence_without_splitting_decimals(self):
+        self.assertEqual(copy_opening('A frame spans 3.5 metres. Later details.'),'aframespans3.5metres')
+        self.assertEqual(copy_opening('The measurement is 3.5. Later details.'),'themeasurementis3.5')
+    def test_same_english_opening_blocks_different_later_sentences(self):
+        data=context(self.app)
+        result,_=MockModelAdapter(self.app).call('editor','main',data,self.now,'JSON')
+        result['platforms']['douyin']['body']='Light crosses the wall. A new ending.'
+        history=dict(data,recent_copy_openings=[copy_opening('Light crosses the wall. An old ending.')])
+        with self.assertRaisesRegex(AIUnavailable,'repeated_copy_opening'):validate_editor(result,history)
+    def test_long_history_opening_is_rejected_after_readable_examples_are_bounded(self):
+        data=context(self.app)
+        result,_=MockModelAdapter(self.app).call('editor','main',data,self.now,'JSON')
+        body='Stone surfaces '+('a'*6500)+'. An old ending.'
+        opening=copy_opening(body)
+        record={'id':'production:history','kind':'production_quality','content_id':'history',
+                'project_id':'history-project','source_url':'mock://history','features':{},
+                'visual_package':{},'visual_features':{},'review':{},'independent_review':None,
+                'failures':[],'market_feedback':False,
+                'copies':{'douyin':{'title':'History','body':body,'opening':opening}}}
+        with self.app.db:
+            self.app.db.execute('INSERT INTO content_memory VALUES(?,?,?,?)',
+                                (record['id'],self.app.environment,dump(record),self.now.isoformat()))
+        history=context(self.app)
+        self.assertNotIn(opening,history['recent_copy_openings'])
+        self.assertIn(digest(opening),history['recent_copy_opening_hashes'])
+        self.assertEqual(json.loads(self.app.db.execute('SELECT data FROM content_memory WHERE id=?',
+                                                       (record['id'],)).fetchone()[0])['copies']['douyin']['body'],body)
+        result['platforms']['douyin']['body']='Stone surfaces '+('a'*6500)+'. A new ending.'
+        with self.assertRaisesRegex(AIUnavailable,'repeated_copy_opening'):validate_editor(result,history)
     def test_weekly_monthly_mock(self):
         self.assertEqual(run(self.app,self.now,task='weekly')['state'],'completed')
         self.assertEqual(run(self.app,self.now,task='monthly')['state'],'completed')

@@ -1,5 +1,7 @@
 """Evidence-bound, environment-scoped memory. No model can activate a strategy."""
 import json
+from collections import Counter
+from urllib.parse import urlsplit
 from typing import Protocol
 from content_os import dump, digest, utcnow
 
@@ -28,28 +30,159 @@ def version_definition(app, kind, data):
     return version
 
 
+def sync_production(app):
+    """Completed packages are internal quality evidence, never market feedback."""
+    if app.environment!=(app.setting('environment') or 'production'):return
+    if not app.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='weekly_slots'").fetchone():return
+    projects={p['id']:p['data'] for p in app.rows('projects')}
+    assets={a['id']:a['data'] for a in app.rows('assets')}
+    from ai_decision import copy_opening
+    failure_history={};decisions={};review_findings={}
+    for event in app.db.execute("SELECT data FROM events WHERE kind='weekly_slot_auto_recovery' ORDER BY id"):
+        data=json.loads(event[0])
+        if data.get('reason'):
+            failure_history.setdefault((data.get('plan_id'),data.get('project_id')),[]).append({k:data.get(k) for k in ('reason','attempts','replacement_count')})
+    if app.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_decisions'").fetchone():
+        for decision in app.db.execute('SELECT result FROM ai_decisions WHERE environment=? ORDER BY at DESC',(app.environment,)):
+            result=json.loads(decision[0]);decisions.setdefault(result.get('selected_project'),[]).append(result)
+    if app.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_call_admission'").fetchone():
+        from nine_image_ai import normalize_review
+        from model_adapter import AIUnavailable
+        for row in app.db.execute('''SELECT a.content_id,a.result FROM ai_call_admission a JOIN ai_calls c ON c.id=a.call_id
+                WHERE c.environment=? AND a.task_type='ai_review' AND a.result IS NOT NULL ORDER BY c.at''',(app.environment,)):
+            try:issues=normalize_review(json.loads(row['result'])).get('issues',[])
+            except AIUnavailable:issues=[]
+            for issue in issues:
+                if isinstance(issue,dict) and issue.get('category') in ('image_text_mismatch','content_quality'):
+                    review_findings.setdefault(row['content_id'],[]).append(issue)
+    for slot in app.db.execute("SELECT * FROM weekly_slots WHERE status IN ('production_complete','rights_pending','needs_approval','ready_to_publish') AND content_id IS NOT NULL").fetchall():
+        cid=slot['content_id'];pid=slot['project_id'];project=projects.get(pid,{})
+        visual=app.visual_package(cid)
+        if not visual:continue
+        if app.environment=='production' and (project.get('test_only') or any(assets.get(a,{}).get('origin')=='generated_test_fixture' for a in visual.get('asset_ids',[]))):continue
+        copies={};reviews={}
+        for platform in ('douyin','xiaohongshu'):
+            row=app.db.execute('SELECT data,version,created_at FROM revisions WHERE content_id=? AND platform=? ORDER BY version DESC LIMIT 1',(cid,platform)).fetchone()
+            if not row:continue
+            draft=json.loads(row['data'])
+            if not isinstance(draft.get('body'),str) or not draft['body'].strip():continue
+            copies[platform]={k:draft.get(k) for k in ('title','body','hashtags')}
+            copies[platform].update(version=row['version'],created_at=row['created_at'],opening=copy_opening(draft['body']))
+            review=app.db.execute('SELECT data FROM reviews WHERE content_id=? AND platform=? AND version=? ORDER BY id DESC LIMIT 1',(cid,platform,row['version'])).fetchone()
+            reviewed=json.loads(review[0]) if review else {}
+            reviews[platform]={'internal_production_status':reviewed.get('internal_production_status'),
+                               'quality_blocks':[b for b in reviewed.get('hard_blocks',[]) if b.get('code') not in ('approval','rights','publishing_disabled')]}
+        if len(copies)!=2:continue
+        failures=failure_history.get((slot['plan_id'],pid),[])
+        independent=None
+        for result in decisions.get(pid,[]):
+            if all(all(result.get('platforms',{}).get(pl,{}).get(k)==copies[pl][k] for k in ('title','body')) for pl in copies):
+                independent=result.get('independent_review');break
+        record={'id':'production:'+cid,'kind':'production_quality','environment':app.environment,
+                'content_id':cid,'project_id':pid,'plan_id':slot['plan_id'],'day':slot['day'],'role':slot['role'],
+                'source_url':project.get('source'),'features':{k:project.get(k) for k in DIMENSIONS if project.get(k) is not None},
+                'visual_package':visual,'visual_features':{a:assets.get(a,{}).get('visual') or assets.get(a,{}).get('visual_features') for a in visual['asset_ids']},
+                'copies':copies,'review':reviews,'independent_review':independent,
+                'review_findings':review_findings.get(cid,[]),'failures':failures,'market_feedback':False}
+        ident=record['id'];payload=dump(record)
+        app.db.execute('''INSERT INTO content_memory VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            data=excluded.data,updated_at=excluded.updated_at WHERE content_memory.data!=excluded.data''',(ident,app.environment,payload,utcnow()))
+        app.db.execute('INSERT OR REPLACE INTO semantic_index VALUES(?,?,?,?)',(ident,app.environment,'production_content',payload))
+
+
+def production_context(app):
+    with app.db:sync_production(app)
+    rows=[json.loads(r[0]) for r in app.db.execute('SELECT data FROM content_memory WHERE environment=? ORDER BY updated_at DESC,id',(app.environment,))]
+    rows=[r for r in rows if r.get('kind')=='production_quality']
+    sources=Counter();features=Counter();failures=Counter()
+    for row in rows:
+        host=urlsplit(row.get('source_url') or '').hostname
+        if host:sources[host.removeprefix('www.')]+=1
+        for k in ('architecture_type','style','materials','space_type','topic_family'):
+            value=row.get('features',{}).get(k)
+            for v in value if isinstance(value,list) else [value]:
+                if isinstance(v,str) and v:features[k+':'+v]+=1
+        for failure in row.get('failures',[]):
+            if failure.get('reason'):failures[failure['reason']]+=1
+        for finding in row.get('review_findings',[]):
+            failures[finding['category']+':'+str(finding.get('message') or finding.get('description') or '')]+=1
+    # Retrieval is bounded independently of the permanent durable records.
+    examples=[];size=0
+    for row in rows[:30]:
+        example={k:row[k] for k in ('content_id','project_id','source_url','features','visual_package','review','independent_review','failures')}
+        example['failures']=row['failures'][-5:]
+        example['review_findings']=row.get('review_findings',[])[-5:]
+        example['copies']={pl:{'title':copy['title'],'opening':copy['opening'],'body_excerpt':copy['body'][:500]} for pl,copy in row['copies'].items()}
+        example['visual_features']={a:str(v)[:300] if v is not None else None for a,v in row['visual_features'].items()}
+        size+=len(dump(example).encode('utf-8'))
+        if size>20000:break
+        examples.append(example)
+    return {'history':examples,'source_preferences':dict(sources.most_common(32)),'project_features':dict(features.most_common(30)),
+            'failure_patterns':dict(failures.most_common(12)),'note':'Internal production quality only. Completed/Review-passed is not audience feedback or market success; counts are observations, not causal strategy.'}
+
+
+def recent_copy_openings(app,memory=None,exclude_content_id=None):
+    from ai_decision import copy_opening
+    if memory is None:sync(app)
+    records=[json.loads(r[0]) for r in app.db.execute('SELECT data FROM content_memory WHERE environment=? ORDER BY updated_at DESC,id LIMIT 80',(app.environment,))]
+    records=[r for r in records if not exclude_content_id or r.get('content_id')!=exclude_content_id]
+    openings=[c['opening'] for r in records if r.get('kind')=='production_quality' for c in r['copies'].values()]
+    openings.extend(copy_opening(r['body']) for r in records if r.get('kind')!='production_quality' and isinstance(r.get('body'),str))
+    return list(dict.fromkeys(x for x in openings if x))
+
+
+def copy_history_context(app,memory=None,exclude_content_id=None):
+    openings=recent_copy_openings(app,memory,exclude_content_id)
+    examples=[];size=0
+    for opening in openings:
+        size+=len(opening.encode('utf-8'))
+        if size>6000:break
+        examples.append(opening)
+    # Exact comparison remains complete when readable examples are truncated.
+    return {'recent_copy_openings':examples,'recent_copy_opening_hashes':[digest(x) for x in openings]}
+
+
+def rank_production_candidates(app,project_ids,memory):
+    projects={p['id']:p['data'] for p in app.rows('projects')}
+    def score(pid):
+        p=projects.get(pid,{})
+        host=(urlsplit(p.get('source') or '').hostname or '').removeprefix('www.')
+        matches=0
+        for k in ('architecture_type','style','materials','space_type','topic_family'):
+            value=p.get(k)
+            for v in value if isinstance(value,list) else [value]:
+                if isinstance(v,str):matches+=memory['project_features'].get(k+':'+v,0)
+        return matches,memory['source_preferences'].get(host,0)
+    # Only reorder already eligible unique projects; no admission rules change.
+    return sorted(project_ids,key=score,reverse=True)
+
+
 def sync(app):
-    """Only confirmed receipts populate memory; unknown fields stay null."""
+    """Keep internal quality and confirmed publishing evidence separate."""
     schema(app)
     projects={p['id']:p['data'] for p in app.rows('projects')}
     assets={a['id']:a['data'] for a in app.rows('assets')}
     with app.db:
+        sync_production(app)
         for job in app.db.execute('SELECT * FROM publish_jobs WHERE state="published" AND environment=?',(app.environment,)).fetchall():
             history=app.db.execute('SELECT data FROM history WHERE id=?',('runtime-'+str(job['id']),)).fetchone()
             if not history or not job['permalink'] or not job['published_at']:continue
             h=json.loads(history[0])
             if h.get('source')!=app.environment:continue
             if app.environment=='production' and (job['permalink'].startswith('mock:') or h.get('asset_type')=='mock_diagram'):continue
-            rev=app.db.execute('SELECT 1 FROM revisions WHERE content_id=? AND platform=? AND version=?',(job['content_id'],job['platform'],job['version'])).fetchone()
+            rev=app.db.execute('SELECT data FROM revisions WHERE content_id=? AND platform=? AND version=?',(job['content_id'],job['platform'],job['version'])).fetchone()
             if not rev:continue
-            draft=app.latest(job['content_id'],job['platform'])['data'];project=projects.get(h.get('project_id'),{})
-            if app.environment=='production' and (project.get('test_only') or any(assets.get(a,{}).get('origin')=='generated_test_fixture' for a in draft.get('asset_ids',[]))):continue
+            draft=json.loads(rev[0]);project=projects.get(h.get('project_id'),{})
+            # Shared visuals may be absent from newer copy-only revisions.
+            ids=draft.get('asset_ids') or [a for sha in h.get('asset_hashes',[]) for a,d in assets.items() if d['sha256']==sha]
+            cover=draft.get('cover_asset') or h.get('cover_asset')
+            if app.environment=='production' and (project.get('test_only') or any(assets.get(a,{}).get('origin')=='generated_test_fixture' for a in ids)):continue
             record={k:project.get(k) for k in DIMENSIONS}
             record.update(id=str(job['id']),content_id=job['content_id'],external_id=job['external_id'],
                           project_id=h.get('project_id'),platform=job['platform'],published_at=job['published_at'],
-                          title=draft['title'],body=draft['body'],topic=h.get('topic'),image_count=len(draft['asset_ids']),
-                          image_order=draft['asset_ids'],cover_asset=draft['cover_asset'],
-                          cover_features=assets.get(draft['cover_asset'],{}).get('visual_features'),
+                          title=draft['title'],body=draft['body'],topic=h.get('topic'),image_count=len(ids),
+                          image_order=draft.get('image_order') or draft.get('asset_ids') or h.get('image_order'),cover_asset=cover,
+                          cover_features=assets.get(cover,{}).get('visual_features'),
                           feature_provenance='verified_project_fields_only; missing=null',
                           rule_version=draft['rule_version'],source=app.environment,snapshots={},metrics_extension={})
             for s in app.db.execute('SELECT * FROM snapshots WHERE job_id=?',(job['id'],)):
@@ -68,7 +201,8 @@ def sync(app):
                        evidence='metadata; not an AI visual interpretation',embedding=None,embedding_model=None)
             app.db.execute('INSERT OR REPLACE INTO semantic_index VALUES(?,?,?,?)',('asset:'+row['id'],app.environment,'asset',dump(doc)))
         for row in app.db.execute('SELECT * FROM content_memory WHERE environment=?',(app.environment,)).fetchall():
-            app.db.execute('INSERT OR REPLACE INTO semantic_index VALUES(?,?,?,?)',('content:'+row['id'],app.environment,'content',row['data']))
+            if json.loads(row['data']).get('kind')!='production_quality':
+                app.db.execute('INSERT OR REPLACE INTO semantic_index VALUES(?,?,?,?)',('content:'+row['id'],app.environment,'content',row['data']))
     version_definition(app,'rules',app.rows('rules'))
     version_definition(app,'runtime_config',app.config)
 
@@ -97,8 +231,14 @@ def context(app):
     strategies=[]
     for r in app.db.execute('SELECT * FROM strategy_memory s WHERE environment=? AND version=(SELECT MAX(version) FROM strategy_memory WHERE id=s.id) ORDER BY id',(app.environment,)):
         strategies.append(json.loads(r['data']))
-    return {'evidence_status':'available' if app.db.execute('SELECT 1 FROM content_memory WHERE environment=?',(app.environment,)).fetchone() else 'insufficient_data',
-            'environment':app.environment,'history':SQLiteMetadataIndex(app).search(kind='content',limit=30),
+    published=SQLiteMetadataIndex(app).search(kind='content',limit=30)
+    history=[];size=0
+    for record in published:
+        size+=len(dump(record).encode('utf-8'))
+        if size>12000:break
+        history.append(record)
+    return {'evidence_status':'available' if published else 'insufficient_data',
+            'environment':app.environment,'history':history,'production_quality':production_context(app),
             'strategy_memory':strategies,'experiments':[json.loads(r[0]) for r in app.db.execute('SELECT data FROM experiments WHERE environment=?',(app.environment,))],
             'note':'Mock evidence is test-only. Testing hypotheses are not established strategy. No causal claim without controlled evidence.'}
 

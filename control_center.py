@@ -122,7 +122,8 @@ def projection(root,source='cloud'):
     latest_failed=next((c for c in reversed(calls) if c['state']=='failed'),None)
     retry_count=sum(c['state']=='failed' and latest_failed and c['input_hash']==latest_failed['input_hash'] for c in calls)
     visual_count=sum(bool(a['visual']) for a in assets)
-    stages=[('Discover','项目发现','completed' if projects else 'empty'),('Analyze','视觉理解','completed' if visual_count>=9 else 'pending'),('Rank','候选比较','evidence' if selected else 'pending'),('Select','选图与排序','completed' if previews else 'pending'),('Compose','双平台组稿','blocked' if latest_error and not previews else ('completed' if previews else 'pending')),('Review','独立审核','completed' if last_report.get('decision',{}).get('independent_review',{}).get('approved') else 'pending'),('Publish','真实发布','locked'),('Learn','效果学习','empty' if not t.get('content_memory') else 'evidence')]
+    published_memory=[r for r in t.get('content_memory',[]) if decode(r['data']).get('kind')!='production_quality']
+    stages=[('Discover','项目发现','completed' if projects else 'empty'),('Analyze','视觉理解','completed' if visual_count>=9 else 'pending'),('Rank','候选比较','evidence' if selected else 'pending'),('Select','选图与排序','completed' if previews else 'pending'),('Compose','双平台组稿','blocked' if latest_error and not previews else ('completed' if previews else 'pending')),('Review','独立审核','completed' if last_report.get('decision',{}).get('independent_review',{}).get('approved') else 'pending'),('Publish','真实发布','locked'),('Learn','效果学习','empty' if not published_memory else 'evidence')]
     journal=[]
     allowed={'nine_image_real_ai_result','nine_image_inventory_and_review','bounded_transient_resume','preliminary_visual_exclusion','bounded_visual_working_set','pause_changed','templates_composed','backup_verified','control_center_action','url_project_imported','qualified_assets_persisted','weekly_supply_started','weekly_plan_created','weekly_slot_updated','weekly_plan_checkpoint','weekly_primary_swapped','weekly_supply_insufficient'}
     for e in reversed(events):
@@ -131,6 +132,8 @@ def projection(root,source='cloud'):
         journal.append({'at':e['created_at'],'kind':e['kind'],'summary':brief,'id':e['id']})
     # Do not include full events or transport captures in any frontend endpoint.
     memory={k:[dict(r,data=decode(r['data'])) for r in t.get(k,[]) if r.get('environment')==('mock' if source=='mock' else 'production')] for k in ('content_memory','strategy_memory','experiments')}
+    memory['production_quality']=[r for r in memory['content_memory'] if r['data'].get('kind')=='production_quality']
+    memory['content_memory']=[r for r in memory['content_memory'] if r['data'].get('kind')!='production_quality']
     recent=max([e['created_at'] for e in events]+[c['at'] for c in calls]+[''])
     origin['as_of']=recent;origin['read_at']=datetime.now(timezone.utc).isoformat()
     config=cfg.get('config.json',{});ai=cfg.get('ai_config.json',{})

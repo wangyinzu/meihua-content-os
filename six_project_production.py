@@ -72,7 +72,9 @@ def durable_candidates(app,history_app=None,now=None):
         if keys & (produced|seen):continue
         seen.update(keys)
         unique.append(pid)
-    return unique
+    if not unique:return []
+    from learning import production_context,rank_production_candidates
+    return rank_production_candidates(app,unique,production_context(history_app))
 
 def transfer(public,app,pid):
     project=next(p for p in public.rows('projects') if p['id']==pid)
@@ -296,7 +298,7 @@ def produce(app,pid,now,auto_approve=True,automated=False):
 def recover_content(app,pid,now):
     """Rewrite only invalid existing platform copy; retain slot, assets, order and history."""
     from ai_decision import copy_opening, review_visuals, save_decision, validate_editor, POLICY
-    from learning import context as learning_context, version_definition
+    from learning import context as learning_context, copy_history_context, version_definition
     from nine_image_ai import REVIEW_INSTRUCTION, blocking_review_issues, combine_reviews, review_payload, resume_call
     progress=app.production_progress={'stage':'asset_restore','last_successful_stage':None}
     slot=getattr(app,'weekly_slot_context',{})
@@ -338,7 +340,7 @@ def recover_content(app,pid,now):
     data_note={
         'environment':app.environment,'account_bible':app.rows('rules'),'history':app.rows('history'),
         'eligible_projects':[candidate],'blocked_projects':[],
-        'recent_copy_openings':[copy_opening(json.loads(r['data'])['body']) for r in app.db.execute('SELECT data FROM revisions ORDER BY created_at DESC LIMIT 80') if isinstance(json.loads(r['data']).get('body'),str)],
+        **copy_history_context(app,exclude_content_id=cid),
         'queue':[dict(r) for r in app.db.execute('SELECT * FROM queue ORDER BY day DESC LIMIT 28')],
         'snapshots':[],'strategy_weights':app.setting('strategy_weights') or {},
         'target_platforms':sorted(targets),
